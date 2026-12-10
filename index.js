@@ -1,16 +1,35 @@
 import {
   DEFAULT_SETTINGS,
+  detectAutoRetryReason,
   extractCleanPreview,
   findAdjacentVisibleSwipeId,
+  findDirectionalVisibleSwipeId,
   getMessageSwipes,
   getSwipeMeta,
   mergeRescuedSwipesOnRegenerate,
+  normalizeSettings,
   setSwipeMeta,
   summarizeMessageEchoes,
-} from './core.js';
+} from './core.js?v=1.1.0';
 
 const EXTENSION_KEY = 'yantai_echoes';
+const ECHOES_VERSION = '1.1.0';
+const CONTROL_KEY = Symbol.for('yantai.control.registry.v1');
 const MODAL_ID = 'yte-overview-modal';
+const SETTINGS_MODAL_ID = 'yte-settings-modal';
+
+// 移动端浏览器 / WebView 破除 style.css 强缓存
+try {
+  const cssLinks = globalThis.document?.querySelectorAll?.('link[rel="stylesheet"][href*="yantai-echoes/style.css"]');
+  if (cssLinks?.length) {
+    for (const link of cssLinks) {
+      const href = String(link.getAttribute('href') || '');
+      if (!href.includes(`v=${ECHOES_VERSION}`)) {
+        link.setAttribute('href', `${href.split('?')[0]}?v=${ECHOES_VERSION}`);
+      }
+    }
+  }
+} catch (_) { /* ignore */ }
 
 /**
  * In-memory state per messageId:
@@ -41,6 +60,25 @@ let isAutoSkippingHiddenSwipe = false;
 let isInternalRenderEmit = false;
 let rollingMesId = -1;
 
+/**
+ * Runtime state for optional "空回 / 截断自动重 Roll" with strict safety guards:
+ * - Never fires when user manually stopped generation (`GENERATION_STOPPED`);
+ * - Never fires for quiet / impersonate / continue or floor #0;
+ * - Caps consecutive auto-retries per `(chatId, mesId)` at `autoRetryMaxAttempts`.
+ */
+const autoRetryState = {
+  timer: 0,
+  mesId: -1,
+  chatId: '',
+  pendingLabel: '',
+  pendingAttempt: 0,
+  pendingMax: 0,
+  isGenerating: false,
+  userStopped: false,
+  activeGenType: '',
+  attemptsByFloor: new Map(),
+};
+
 function getCtx() {
   return globalThis.SillyTavern?.getContext?.() || null;
 }
@@ -48,16 +86,43 @@ function getCtx() {
 function getSettings() {
   const ctx = getCtx();
   const root = ctx?.extensionSettings;
-  if (!root) return { ...DEFAULT_SETTINGS };
+  if (!root) return normalizeSettings();
+  const normalized = normalizeSettings(root[EXTENSION_KEY]);
   if (!root[EXTENSION_KEY] || typeof root[EXTENSION_KEY] !== 'object') {
-    root[EXTENSION_KEY] = { ...DEFAULT_SETTINGS, ...(root[EXTENSION_KEY] || {}) };
-  }
-  for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) {
-    if (root[EXTENSION_KEY][k] === undefined) {
-      root[EXTENSION_KEY][k] = v;
-    }
+    root[EXTENSION_KEY] = { ...normalized };
+  } else {
+    Object.assign(root[EXTENSION_KEY], normalized);
   }
   return root[EXTENSION_KEY];
+}
+
+function updateSettings(patch = null, { notifyExternal = true } = {}) {
+  const ctx = getCtx();
+  const root = ctx?.extensionSettings;
+  const current = getSettings();
+  const next = patch === null ? normalizeSettings() : normalizeSettings({ ...current, ...patch });
+  if (root) {
+    root[EXTENSION_KEY] = { ...next };
+  }
+  saveSettings();
+  if (!next.enabled) {
+    cancelPendingAutoRetry();
+    restoreAllPreviews();
+  } else if (!next.autoRetryEnabled) {
+    cancelPendingAutoRetry();
+  }
+  syncExtensionDrawerSettingsUi();
+  if (document.getElementById(SETTINGS_MODAL_ID)?.open) {
+    renderSettingsModal();
+  }
+  decorateAllMessages();
+  if (modalState.open) {
+    renderOverviewModal();
+  }
+  if (notifyExternal) {
+    globalThis.dispatchEvent?.(new CustomEvent('yantai:echoes:settings-updated'));
+  }
+  return next;
 }
 
 function saveSettings() {
@@ -491,14 +556,24 @@ function decorateMessageElement(mesId) {
           ${statusHtml}
           ${noteBadgeHtml}
         </div>
-        <button type="button" class="yte-close-bar" data-action="collapse-bar" data-mesid="${mesId}" title="${isPreviewingOther ? `恢复显示原路 #${summary.canonicalSwipeId + 1} 并收起` : '收起工具栏'}">
-          ${isPreviewingOther ? `<i class="fa-solid fa-rotate-left"></i> 回到原路 #${summary.canonicalSwipeId + 1}` : `<i class="fa-solid fa-xmark"></i> 收起`}
-        </button>
+        <div class="yte-bar-top-actions">
+          <button type="button" class="yte-close-bar" data-action="open-settings" data-mesid="${mesId}" title="打开重Roll助手设置（含空回/截断自动重Roll）">
+            <i class="fa-solid fa-gear"></i> 设置
+          </button>
+          <button type="button" class="yte-close-bar" data-action="collapse-bar" data-mesid="${mesId}" title="${isPreviewingOther ? `恢复显示原路 #${summary.canonicalSwipeId + 1} 并收起` : '收起工具栏'}">
+            ${isPreviewingOther ? `<i class="fa-solid fa-rotate-left"></i> 回到原路 #${summary.canonicalSwipeId + 1}` : `<i class="fa-solid fa-xmark"></i> 收起`}
+          </button>
+        </div>
       </div>
       <div class="yte-bar-mid">
         <button type="button" class="yte-btn" data-action="open-modal" data-mesid="${mesId}" title="查看本楼全部 ${summary.total} 条可能、搜索或恢复隐藏条目">
           <i class="fa-solid fa-layer-group"></i> 全部 (${summary.total})
         </button>
+        ${summary.hiddenCount > 0 ? `
+          <button type="button" class="yte-btn yte-btn-hidden-shortcut" data-action="open-modal-hidden" data-mesid="${mesId}" title="直接查看并一键恢复本楼已隐藏的 ${summary.hiddenCount} 条可能">
+            <i class="fa-regular fa-eye-slash"></i> 已隐藏 (${summary.hiddenCount})
+          </button>
+        ` : ''}
         ${!isLatestMessage ? `
           <button type="button" class="yte-btn yte-btn-primary" data-action="branch-from-current" data-mesid="${mesId}" data-swipeid="${activeSwipeId}" title="保留原路线存档，并以当前 #${activeSwipeId + 1} 为起点开启新分支继续玩">
             <i class="fa-solid fa-code-branch"></i> 保存并开启新分支
@@ -540,6 +615,168 @@ function decorateAllMessages() {
 }
 
 // ============================================================================
+// Auto-Retry Engine ("空回 / 截断自动重 Roll") & Fresh Swipe Trigger
+// ============================================================================
+async function triggerFreshLatestSwipe(mesId) {
+  const ctx = getCtx();
+  const chat = ctx?.chat;
+  const latestMes = chat?.[mesId];
+  if (!ctx || !latestMes || mesId !== chat.length - 1) return false;
+
+  const swipes = getMessageSwipes(latestMes);
+  const currentIdx = Number(latestMes?.swipe_id ?? 0) || 0;
+
+  // Jump straight to generating a brand-new swipe (`swipes.length`) even when mid-swipe or followed by hidden swipes
+  if (Array.isArray(latestMes?.swipes) && latestMes.swipes.length > 0 && currentIdx < latestMes.swipes.length - 1) {
+    if (typeof ctx.swipe?.to === 'function') {
+      await ctx.swipe.to(null, 'right', {
+        forceMesId: mesId,
+        forceSwipeId: latestMes.swipes.length,
+      });
+      return true;
+    }
+    await setCanonicalSwipeOnMessage(mesId, swipes.length - 1, { keepExpanded: false });
+  }
+
+  if (typeof ctx.swipe?.right === 'function') {
+    await ctx.swipe.right();
+    return true;
+  }
+  const rightBtn = document.querySelector('#chat .mes.last_mes .swipe_right');
+  if (rightBtn) {
+    rightBtn.click();
+    return true;
+  }
+  return false;
+}
+
+function clearRetryBannerDom() {
+  document.querySelectorAll('#chat .yte-retry-banner').forEach(node => node.remove());
+}
+
+function renderRetryBannerDom(mesId, label, attempt, maxAttempts) {
+  clearRetryBannerDom();
+  const mesEl = document.querySelector(`#chat .mes[mesid="${mesId}"]`);
+  const host = mesEl?.querySelector('.mes_bias') || mesEl?.querySelector('.mes_block');
+  if (!host) return;
+  const banner = document.createElement('div');
+  banner.className = 'yte-retry-banner';
+  banner.dataset.mesid = String(mesId);
+  banner.innerHTML = `
+    <span class="yte-retry-banner-text">
+      <i class="fa-solid fa-arrows-rotate fa-spin"></i>
+      检测到${esc(label)}，即将自动重 Roll (${attempt}/${maxAttempts})…
+    </span>
+    <button type="button" class="yte-btn" data-yte-cancel-retry="1">取消</button>
+  `;
+  host.appendChild(banner);
+}
+
+function cancelPendingAutoRetry({ clearBanner = true } = {}) {
+  if (autoRetryState.timer) {
+    clearTimeout(autoRetryState.timer);
+    autoRetryState.timer = 0;
+  }
+  autoRetryState.mesId = -1;
+  autoRetryState.pendingLabel = '';
+  autoRetryState.pendingAttempt = 0;
+  autoRetryState.pendingMax = 0;
+  if (clearBanner) {
+    clearRetryBannerDom();
+  }
+}
+
+function resetAutoRetryCounters() {
+  cancelPendingAutoRetry({ clearBanner: true });
+  autoRetryState.attemptsByFloor.clear();
+}
+
+function evaluateAutoRetryForLatestFloor() {
+  const settings = getSettings();
+  if (!settings.enabled || !settings.autoRetryEnabled) return;
+  if (autoRetryState.isGenerating || autoRetryState.userStopped) return;
+  if (['quiet', 'impersonate', 'continue'].includes(String(autoRetryState.activeGenType || '').toLowerCase())) {
+    return;
+  }
+
+  const ctx = getCtx();
+  const chat = ctx?.chat;
+  if (!ctx || !Array.isArray(chat) || chat.length <= 1) return;
+
+  const mesId = chat.length - 1;
+  const message = chat[mesId];
+  if (!message || isOpeningGreetingFloor(mesId) || message.is_user || message.is_system || message.extra?.isSmallSys) {
+    return;
+  }
+
+  const chatId = String(ctx.getCurrentChatId?.() || '');
+  const floorKey = `${chatId}::${mesId}`;
+  const check = detectAutoRetryReason(message.mes, settings);
+
+  if (!check.shouldRetry) {
+    autoRetryState.attemptsByFloor.delete(floorKey);
+    cancelPendingAutoRetry({ clearBanner: true });
+    return;
+  }
+
+  const usedAttempts = Number(autoRetryState.attemptsByFloor.get(floorKey) || 0);
+  if (usedAttempts >= settings.autoRetryMaxAttempts) {
+    cancelPendingAutoRetry({ clearBanner: true });
+    notify(`检测到${check.label}，但本楼已连续自动重 Roll ${usedAttempts} 次，已停止重试（防多耗额度）`, 'warning');
+    return;
+  }
+
+  const nextAttempt = usedAttempts + 1;
+  cancelPendingAutoRetry({ clearBanner: true });
+  autoRetryState.mesId = mesId;
+  autoRetryState.chatId = chatId;
+  autoRetryState.pendingLabel = check.label;
+  autoRetryState.pendingAttempt = nextAttempt;
+  autoRetryState.pendingMax = settings.autoRetryMaxAttempts;
+  renderRetryBannerDom(mesId, check.label, nextAttempt, settings.autoRetryMaxAttempts);
+
+  const failedSwipeId = Math.max(0, Number(message.swipe_id ?? 0) || 0);
+  autoRetryState.timer = setTimeout(async () => {
+    autoRetryState.timer = 0;
+    clearRetryBannerDom();
+
+    const liveSettings = getSettings();
+    const liveCtx = getCtx();
+    const liveChat = liveCtx?.chat;
+    const liveChatId = String(liveCtx?.getCurrentChatId?.() || '');
+    if (
+      !liveSettings.enabled ||
+      !liveSettings.autoRetryEnabled ||
+      autoRetryState.isGenerating ||
+      autoRetryState.userStopped ||
+      liveChatId !== chatId ||
+      !Array.isArray(liveChat) ||
+      liveChat.length - 1 !== mesId
+    ) {
+      return;
+    }
+
+    const liveMes = liveChat[mesId];
+    if (!liveMes || liveMes.is_user || liveMes.is_system) return;
+    if (Math.max(0, Number(liveMes.swipe_id ?? 0) || 0) !== failedSwipeId) return;
+
+    autoRetryState.attemptsByFloor.set(floorKey, nextAttempt);
+    if (liveSettings.autoRetryHideFailed) {
+      setSwipeMeta(liveMes, failedSwipeId, { hidden: true });
+      persistChatQuietly();
+      decorateMessageElement(mesId);
+    }
+
+    notify(`检测到${check.label}，自动重 Roll (${nextAttempt}/${liveSettings.autoRetryMaxAttempts})`, 'info');
+    try {
+      await triggerFreshLatestSwipe(mesId);
+    } catch (err) {
+      console.warn('[重Roll助手] 自动重 Roll 触发失败:', err);
+    }
+  }, settings.autoRetryDelayMs);
+}
+
+// ============================================================================
 // Historical Floor Re-rolling ("过去的楼层看爽了还想重 roll")
 // ============================================================================
 async function rollHistoricalMessage(mesId) {
@@ -548,29 +785,7 @@ async function rollHistoricalMessage(mesId) {
   if (!ctx || !Array.isArray(chat) || !chat[mesId]) return;
 
   if (mesId === chat.length - 1) {
-    const latestMes = chat[mesId];
-    const swipes = getMessageSwipes(latestMes);
-    const currentIdx = Number(latestMes?.swipe_id ?? 0) || 0;
-
-    // If the user is viewing an earlier swipe (e.g. 28/50) and clicks `[重 roll]`,
-    // jump directly to generating a brand-new swipe (#51) instead of flipping to 29/50!
-    if (Array.isArray(latestMes?.swipes) && latestMes.swipes.length > 1 && currentIdx < latestMes.swipes.length - 1) {
-      if (typeof ctx.swipe?.to === 'function') {
-        await ctx.swipe.to(null, 'right', {
-          forceMesId: mesId,
-          forceSwipeId: latestMes.swipes.length,
-        });
-        return;
-      }
-      // Fallback for older SillyTavern / TT clients without `ctx.swipe.to`
-      await setCanonicalSwipeOnMessage(mesId, swipes.length - 1, { keepExpanded: true });
-    }
-
-    if (typeof ctx.swipe?.right === 'function') {
-      await ctx.swipe.right();
-    } else {
-      document.querySelector('#chat .mes.last_mes .swipe_right')?.click();
-    }
+    await triggerFreshLatestSwipe(mesId);
     return;
   }
 
@@ -817,23 +1032,23 @@ function closeOverviewModal() {
   }
 }
 
-function openOverviewModal(mesId) {
+function openOverviewModal(mesId, { initialFilter = 'visible' } = {}) {
   const ctx = getCtx();
   const message = ctx?.chat?.[mesId];
   if (!message) return;
 
   modalState.open = true;
   modalState.mesId = mesId;
-  modalState.filter = 'visible';
+  modalState.filter = ['visible', 'starred', 'hidden'].includes(initialFilter) ? initialFilter : 'visible';
   modalState.query = '';
   modalState.expandedSwipeIds = new Set();
   modalState.editingNoteSwipeId = -1;
   modalState.confirmMakeCanonicalSwipeId = -1;
 
-  renderOverviewModal();
+  renderOverviewModal({ rebuildShell: true });
 }
 
-function renderOverviewModal() {
+function renderOverviewModal({ rebuildShell = false } = {}) {
   if (!modalState.open) return;
   const ctx = getCtx();
   const mesId = modalState.mesId;
@@ -850,6 +1065,7 @@ function renderOverviewModal() {
   const isRollingThisFloor = rollingMesId === mesId;
 
   let modal = document.getElementById(MODAL_ID);
+  let needShell = rebuildShell || !modal;
   if (!modal) {
     modal = document.createElement('dialog');
     modal.id = MODAL_ID;
@@ -864,6 +1080,7 @@ function renderOverviewModal() {
       modal.remove();
     });
     document.body.appendChild(modal);
+    needShell = true;
   }
   if (!modal.open) {
     try {
@@ -871,6 +1088,40 @@ function renderOverviewModal() {
     } catch (_) {
       modal.setAttribute('open', '');
     }
+  }
+
+  if (needShell || !modal.querySelector('.yte-modal-list')) {
+    modal.innerHTML = `
+      <section class="yte-modal" aria-label="重Roll助手管理面板">
+        <header class="yte-modal-head">
+          <h3 class="yte-modal-title"></h3>
+          <div class="yte-modal-head-actions">
+            <button type="button" class="yte-btn" data-modal-action="open-settings" title="重Roll助手设置">
+              <i class="fa-solid fa-gear"></i> 设置
+            </button>
+            <button type="button" class="yte-btn yte-btn-primary yte-modal-reroll-btn" data-modal-action="reroll-floor"></button>
+            <button type="button" class="yte-modal-close" data-modal-action="close" title="关闭"><i class="fa-solid fa-xmark"></i></button>
+          </div>
+        </header>
+        <div class="yte-modal-toolbar">
+          <div class="yte-filter-tabs" role="tablist"></div>
+          <input type="search" class="yte-search-input" value="${esc(modalState.query)}" placeholder="搜索内容、序号或备注…">
+        </div>
+        <div class="yte-modal-subbar" hidden></div>
+        <div class="yte-modal-list"></div>
+      </section>
+    `;
+  }
+
+  const titleEl = modal.querySelector('.yte-modal-title');
+  if (titleEl) {
+    titleEl.innerHTML = `<i class="fa-solid fa-layer-group"></i> 第 #${mesId} 楼 · 全部 (${summary.total})`;
+  }
+
+  const rerollBtn = modal.querySelector('.yte-modal-reroll-btn');
+  if (rerollBtn) {
+    rerollBtn.disabled = isRollingThisFloor;
+    rerollBtn.innerHTML = `<i class="fa-solid ${isRollingThisFloor ? 'fa-spinner fa-spin' : 'fa-dice'}"></i> ${isRollingThisFloor ? '生成中…' : '重 roll'}`;
   }
 
   const q = modalState.query.trim().toLowerCase();
@@ -886,6 +1137,37 @@ function renderOverviewModal() {
   });
 
   const starredOrNotedCount = summary.items.filter(i => i.meta.starred || i.meta.note).length;
+
+  const tabsEl = modal.querySelector('.yte-filter-tabs');
+  if (tabsEl) {
+    tabsEl.innerHTML = `
+      <button type="button" class="yte-filter-tab ${modalState.filter === 'visible' ? 'is-active' : ''}" data-modal-action="filter" data-filter="visible">
+        全部 (${summary.visibleCount})
+      </button>
+      <button type="button" class="yte-filter-tab ${modalState.filter === 'starred' ? 'is-active' : ''}" data-modal-action="filter" data-filter="starred">
+        ★ 收藏/备注 (${starredOrNotedCount})
+      </button>
+      <button type="button" class="yte-filter-tab ${modalState.filter === 'hidden' ? 'is-active' : ''}" data-modal-action="filter" data-filter="hidden">
+        已隐藏 (${summary.hiddenCount})
+      </button>
+    `;
+  }
+
+  const subbarEl = modal.querySelector('.yte-modal-subbar');
+  if (subbarEl) {
+    if (modalState.filter === 'hidden' && summary.hiddenCount > 0) {
+      subbarEl.hidden = false;
+      subbarEl.innerHTML = `
+        <span class="yte-modal-subbar-tip">点卡片下方「恢复并查看」可取消隐藏并立即切回该版本。</span>
+        <button type="button" class="yte-btn" data-modal-action="unhide-all">
+          <i class="fa-regular fa-eye"></i> 恢复全部 (${summary.hiddenCount})
+        </button>
+      `;
+    } else {
+      subbarEl.hidden = true;
+      subbarEl.innerHTML = '';
+    }
+  }
 
   const cardsHtml = filteredItems.length
     ? filteredItems.map(item => {
@@ -957,7 +1239,7 @@ function renderOverviewModal() {
               <i class="fa-solid fa-chevron-${isExpanded ? 'up' : 'down'}"></i> ${isExpanded ? '收起' : '展开'}
             </button>
             <button type="button" class="yte-btn yte-btn-primary" data-modal-action="preview-in-floor" data-swipeid="${item.index}">
-              <i class="fa-regular fa-eye"></i> 查看
+              <i class="fa-regular fa-eye"></i> ${item.meta.hidden ? '恢复并查看' : '查看'}
             </button>
             ${!isLatestMessage ? `
               <button type="button" class="yte-btn" data-modal-action="branch-from-echo" data-swipeid="${item.index}" title="保留原路线存档，并以 #${item.number} 为起点开启新分支">
@@ -978,36 +1260,10 @@ function renderOverviewModal() {
          <p>${modalState.filter === 'hidden' ? '暂无已隐藏条目' : modalState.filter === 'starred' ? '暂无收藏或备注条目' : '没有匹配的条目'}</p>
        </div>`;
 
-  modal.innerHTML = `
-    <section class="yte-modal" aria-label="重Roll助手管理面板">
-      <header class="yte-modal-head">
-        <h3><i class="fa-solid fa-layer-group"></i> 第 #${mesId} 楼 · 全部 (${summary.total})</h3>
-        <div class="yte-modal-head-actions">
-          <button type="button" class="yte-btn yte-btn-primary" data-modal-action="reroll-floor" ${isRollingThisFloor ? 'disabled' : ''}>
-            <i class="fa-solid ${isRollingThisFloor ? 'fa-spinner fa-spin' : 'fa-dice'}"></i> ${isRollingThisFloor ? '生成中…' : '重 roll'}
-          </button>
-          <button type="button" class="yte-modal-close" data-modal-action="close" title="关闭"><i class="fa-solid fa-xmark"></i></button>
-        </div>
-      </header>
-      <div class="yte-modal-toolbar">
-        <div class="yte-filter-tabs" role="tablist">
-          <button type="button" class="yte-filter-tab ${modalState.filter === 'visible' ? 'is-active' : ''}" data-modal-action="filter" data-filter="visible">
-            全部 (${summary.visibleCount})
-          </button>
-          <button type="button" class="yte-filter-tab ${modalState.filter === 'starred' ? 'is-active' : ''}" data-modal-action="filter" data-filter="starred">
-            ★ 收藏/备注 (${starredOrNotedCount})
-          </button>
-          <button type="button" class="yte-filter-tab ${modalState.filter === 'hidden' ? 'is-active' : ''}" data-modal-action="filter" data-filter="hidden">
-            已隐藏 (${summary.hiddenCount})
-          </button>
-        </div>
-        <input type="search" class="yte-search-input" value="${esc(modalState.query)}" placeholder="搜索内容、序号或备注…">
-      </div>
-      <div class="yte-modal-list">
-        ${cardsHtml}
-      </div>
-    </section>
-  `;
+  const listEl = modal.querySelector('.yte-modal-list');
+  if (listEl) {
+    listEl.innerHTML = cardsHtml;
+  }
 }
 
 /**
@@ -1070,13 +1326,7 @@ function onModalInput(event) {
   const search = event.target.closest('.yte-search-input');
   if (!search) return;
   modalState.query = search.value || '';
-  const cursor = search.selectionStart;
-  renderOverviewModal();
-  const nextInput = document.querySelector(`#${MODAL_ID} .yte-search-input`);
-  if (nextInput) {
-    nextInput.focus();
-    try { nextInput.setSelectionRange(cursor, cursor); } catch (_) { /* ignore */ }
-  }
+  renderOverviewModal({ rebuildShell: false });
 }
 
 function onModalKeyDown(event) {
@@ -1120,6 +1370,29 @@ async function onModalClick(event) {
 
   if (action === 'close') {
     closeOverviewModal();
+    return;
+  }
+  if (action === 'open-settings') {
+    closeOverviewModal();
+    openSettingsModal();
+    return;
+  }
+  if (action === 'unhide-all') {
+    const swipes = getMessageSwipes(message);
+    let restored = 0;
+    for (let i = 0; i < swipes.length; i++) {
+      if (getSwipeMeta(message, i).hidden) {
+        setSwipeMeta(message, i, { hidden: false });
+        restored++;
+      }
+    }
+    if (restored > 0) {
+      persistChatQuietly();
+      modalState.filter = 'visible';
+      decorateMessageElement(mesId);
+      renderOverviewModal();
+      notify(`已恢复本楼全部 ${restored} 条隐藏可能`, 'success');
+    }
     return;
   }
   if (action === 'filter') {
@@ -1231,11 +1504,19 @@ async function onModalClick(event) {
   }
   if (action === 'preview-in-floor') {
     const isLatestMessage = mesId === (ctx.chat.length - 1);
+    const wasHidden = getSwipeMeta(message, swipeId).hidden;
+    if (wasHidden) {
+      setSwipeMeta(message, swipeId, { hidden: false });
+      persistChatQuietly();
+    }
     closeOverviewModal();
     if (isLatestMessage) {
       await setCanonicalSwipeOnMessage(mesId, swipeId, { keepExpanded: true });
     } else {
       applyInPlacePreview(mesId, swipeId, { expandBar: true });
+    }
+    if (wasHidden) {
+      notify(`已恢复显示并切换至第 #${swipeId + 1} 条可能`, 'success');
     }
     const mesEl = document.querySelector(`#chat .mes[mesid="${mesId}"]`);
     mesEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -1273,6 +1554,16 @@ async function onDocumentClickCapture(event) {
 
   const target = event.target;
   if (!(target instanceof Element)) return;
+
+  // 0. Cancel pending auto-retry countdown if user clicks the banner's cancel button
+  if (target.closest('[data-yte-cancel-retry="1"]')) {
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
+    cancelPendingAutoRetry({ clearBanner: true });
+    notify('已取消本次自动重 Roll', 'info');
+    return;
+  }
 
   // 1. Handle clicks inside our inline `.yte-dock` bar first
   const actionBtn = target.closest('.yte-dock [data-action]');
@@ -1371,6 +1662,14 @@ async function onDocumentClickCapture(event) {
     }
     if (action === 'open-modal') {
       openOverviewModal(mesId);
+      return;
+    }
+    if (action === 'open-modal-hidden') {
+      openOverviewModal(mesId, { initialFilter: 'hidden' });
+      return;
+    }
+    if (action === 'open-settings') {
+      openSettingsModal();
     }
     return;
   }
@@ -1411,9 +1710,43 @@ async function onDocumentClickCapture(event) {
   }
 
   if (isLatestMessage) {
+    const summary = summarizeMessageEchoes(message);
+    const currentSwipeId = summary.canonicalSwipeId;
+
     if (target.closest('.swipe_left')) {
+      cancelPendingAutoRetry({ clearBanner: true });
       const state = ensureFloorState(mesId, message);
       state.expanded = true;
+      if (settings.skipHiddenOnNativeSwipe && summary.hiddenCount > 0) {
+        const prevVisible = findDirectionalVisibleSwipeId(message, currentSwipeId, -1);
+        if (prevVisible === -1 && currentSwipeId > 0) {
+          // 左侧全是已隐藏条目：拦截防闪烁弹回，直接展开底部工具栏并提示点「已隐藏」恢复
+          event.preventDefault();
+          event.stopPropagation();
+          event.stopImmediatePropagation();
+          decorateMessageElement(mesId);
+          notify(`左侧均为已隐藏条目，点下方「已隐藏 (${summary.hiddenCount})」可随时查看或恢复`, 'info');
+          return;
+        }
+      }
+      return;
+    }
+
+    if (target.closest('.swipe_right')) {
+      cancelPendingAutoRetry({ clearBanner: true });
+      if (settings.skipHiddenOnNativeSwipe && summary.hiddenCount > 0 && currentSwipeId < summary.total - 1) {
+        const nextVisible = findDirectionalVisibleSwipeId(message, currentSwipeId, 1);
+        if (nextVisible === -1) {
+          // 右侧全是已隐藏条目（例如有 #1/#2，隐藏了 #2 后停在 #1 再点 `>`）：
+          // 直接跳过隐藏条新 roll 一条 #3，绝不再撞进 #2 又弹回 #1 死循环！
+          event.preventDefault();
+          event.stopPropagation();
+          event.stopImmediatePropagation();
+          await triggerFreshLatestSwipe(mesId);
+          return;
+        }
+      }
+      return;
     }
     return;
   }
@@ -1496,8 +1829,203 @@ function onDocumentKeyDown(event) {
 }
 
 // ============================================================================
-// Settings Panel in Extensions Drawer
+// Standalone Settings Modal ("重Roll助手设置") & Extensions Drawer Panel
 // ============================================================================
+function closeSettingsModal() {
+  const modal = document.getElementById(SETTINGS_MODAL_ID);
+  if (modal) {
+    try {
+      if (typeof modal.close === 'function' && modal.open) modal.close();
+    } catch (_) { /* ignore */ }
+    modal.remove();
+  }
+}
+
+function renderSettingsModal() {
+  const settings = getSettings();
+  let modal = document.getElementById(SETTINGS_MODAL_ID);
+  if (!modal) {
+    modal = document.createElement('dialog');
+    modal.id = SETTINGS_MODAL_ID;
+    modal.className = 'yte-modal-dialog yte-settings-dialog';
+    modal.addEventListener('click', event => {
+      if (event.target === modal) {
+        closeSettingsModal();
+        return;
+      }
+      const actBtn = event.target.closest('[data-settings-action]');
+      if (!actBtn) return;
+      const action = actBtn.dataset.settingsAction;
+      if (action === 'close') {
+        closeSettingsModal();
+      } else if (action === 'reset') {
+        updateSettings(null);
+        notify('已恢复重Roll助手默认设置', 'info');
+      } else if (action === 'pick-attempts') {
+        updateSettings({ autoRetryMaxAttempts: Number(actBtn.dataset.val) || 2 });
+      } else if (action === 'pick-minchars') {
+        updateSettings({ autoRetryMinChars: Number(actBtn.dataset.val) || 0 });
+      }
+    });
+    modal.addEventListener('change', event => {
+      const toggle = event.target.closest('input[type="checkbox"][data-yte-setting]');
+      if (toggle) {
+        updateSettings({ [toggle.dataset.yteSetting]: Boolean(toggle.checked) });
+        return;
+      }
+      const markerInput = event.target.closest('input[data-yte-text="autoRetryMustContain"]');
+      if (markerInput) {
+        updateSettings({ autoRetryMustContain: markerInput.value });
+      }
+    });
+    modal.addEventListener('close', () => modal.remove());
+    document.body.appendChild(modal);
+  }
+
+  const attemptsHtml = [1, 2, 3, 5]
+    .map(n => `<button type="button" class="yte-pill-opt ${settings.autoRetryMaxAttempts === n ? 'is-active' : ''}" data-settings-action="pick-attempts" data-val="${n}">${n} 次</button>`)
+    .join('');
+  const minCharsHtml = [
+    [0, '仅纯空回'],
+    [12, '12 字'],
+    [30, '30 字'],
+    [80, '80 字'],
+  ]
+    .map(([n, label]) => `<button type="button" class="yte-pill-opt ${settings.autoRetryMinChars === n ? 'is-active' : ''}" data-settings-action="pick-minchars" data-val="${n}">${label}</button>`)
+    .join('');
+
+  modal.innerHTML = `
+    <section class="yte-modal yte-settings-modal" aria-label="砚台重Roll助手设置">
+      <header class="yte-modal-head">
+        <h3><i class="fa-solid fa-sliders"></i> 砚台 · 重Roll助手设置 <small class="yte-ver-tag">v${ECHOES_VERSION}</small></h3>
+        <div class="yte-modal-head-actions">
+          <button type="button" class="yte-btn" data-settings-action="reset" title="恢复全部设置到默认值">恢复默认</button>
+          <button type="button" class="yte-modal-close" data-settings-action="close" title="关闭"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+      </header>
+      <div class="yte-settings-body">
+        <div class="yte-settings-group">
+          <div class="yte-settings-group-title">回看与翻页行为</div>
+          <label class="yte-setting-row">
+            <div class="yte-setting-copy">
+              <b>启用「砚台 · 重Roll助手」</b>
+              <small>平时 100% 原生无痕，点击页码或箭头时浮现楼层回看、收藏、备注、隐藏与分支工具栏。</small>
+            </div>
+            <input type="checkbox" class="yte-switch" data-yte-setting="enabled" ${settings.enabled ? 'checked' : ''}>
+          </label>
+          <label class="yte-setting-row">
+            <div class="yte-setting-copy">
+              <b>历史楼层保留右下角页码切换</b>
+              <small>在过往 AI 楼层右下角保留原生样式的 <code>&lt; 2/3 &gt;</code>，点击即可原地预览或重 roll。</small>
+            </div>
+            <input type="checkbox" class="yte-switch" data-yte-setting="enableHistoricalSwipes" ${settings.enableHistoricalSwipes ? 'checked' : ''}>
+          </label>
+          <label class="yte-setting-row">
+            <div class="yte-setting-copy">
+              <b>历史末页点右箭头 &gt; 直接重 roll</b>
+              <small>默认关闭（先展开工具栏防误触烧额度）；开启后在历史楼层最后一页点 &gt; 直接生成新可能。</small>
+            </div>
+            <input type="checkbox" class="yte-switch" data-yte-setting="directRerollOnRightArrow" ${settings.directRerollOnRightArrow ? 'checked' : ''}>
+          </label>
+          <label class="yte-setting-row">
+            <div class="yte-setting-copy">
+              <b>翻页自动跳过已隐藏条目</b>
+              <small>点左右箭头自动跳过标为「已隐藏」的废条；若右侧全是隐藏条，点 &gt; 直接新 roll，点「已隐藏」随时可一键恢复。</small>
+            </div>
+            <input type="checkbox" class="yte-switch" data-yte-setting="skipHiddenOnNativeSwipe" ${settings.skipHiddenOnNativeSwipe ? 'checked' : ''}>
+          </label>
+          <label class="yte-setting-row">
+            <div class="yte-setting-copy">
+              <b>重新生成 (Regenerate) 防误删保护</b>
+              <small>点菜单「重新生成」时自动抢救并保留本楼之前全部的重 roll 记录与收藏备注。</small>
+            </div>
+            <input type="checkbox" class="yte-switch" data-yte-setting="rescueOnRegenerate" ${settings.rescueOnRegenerate ? 'checked' : ''}>
+          </label>
+        </div>
+
+        <div class="yte-settings-group">
+          <div class="yte-settings-group-title">空回 / 截断自动重 Roll</div>
+          <label class="yte-setting-row">
+            <div class="yte-setting-copy">
+              <b>启用空回 / 截断自动重 Roll</b>
+              <small>默认关闭。开启后，仅对最新 AI 回复生效；手动点停止绝不触发，并严格受最大重试上限保护防烧额度。</small>
+            </div>
+            <input type="checkbox" class="yte-switch" data-yte-setting="autoRetryEnabled" ${settings.autoRetryEnabled ? 'checked' : ''}>
+          </label>
+          ${settings.autoRetryEnabled ? `
+            <div class="yte-setting-row is-stack">
+              <div class="yte-setting-copy">
+                <b>单楼最多连续自动重试</b>
+                <small>同一楼连续达到上限后立即停手并提示，避免网络或接口异常时反复消耗额度。</small>
+              </div>
+              <div class="yte-pill-group">${attemptsHtml}</div>
+            </div>
+            <label class="yte-setting-row">
+              <div class="yte-setting-copy">
+                <b>检测空回与正文过短</b>
+                <small>剥离思考块后若无正文，或有效字数低于下方阈值时自动重 Roll。</small>
+              </div>
+              <input type="checkbox" class="yte-switch" data-yte-setting="autoRetryOnEmpty" ${settings.autoRetryOnEmpty ? 'checked' : ''}>
+            </label>
+            ${settings.autoRetryOnEmpty ? `
+              <div class="yte-setting-row is-stack">
+                <div class="yte-setting-copy">
+                  <b>最少正文字数阈值</b>
+                  <small>低于该字数视为疑似空回/废回；若喜欢极短对话可选「仅纯空回」。</small>
+                </div>
+                <div class="yte-pill-group">${minCharsHtml}</div>
+              </div>
+            ` : ''}
+            <label class="yte-setting-row">
+              <div class="yte-setting-copy">
+                <b>检测疑似截断</b>
+                <small>自动识别未闭合思考块 / 代码块 / 折叠块，以及长正文末尾停在半截无标点词句。</small>
+              </div>
+              <input type="checkbox" class="yte-switch" data-yte-setting="autoRetryOnTruncated" ${settings.autoRetryOnTruncated ? 'checked' : ''}>
+            </label>
+            <label class="yte-setting-row">
+              <div class="yte-setting-copy">
+                <b>自动隐藏废条</b>
+                <small>重 Roll 前顺手将触发重试的空回/截断条目移入「已隐藏」，随时可在列表里找回。</small>
+              </div>
+              <input type="checkbox" class="yte-switch" data-yte-setting="autoRetryHideFailed" ${settings.autoRetryHideFailed ? 'checked' : ''}>
+            </label>
+            <div class="yte-setting-row is-stack">
+              <div class="yte-setting-copy">
+                <b>必须包含的闭合尾标（选填）</b>
+                <small>如果当前预设/美化固定输出闭合标签（如 <code>&lt;/content&gt;</code>、<code>【状态栏】</code>），填在这里可精准判截断；多个用逗号分隔，留空不限。</small>
+              </div>
+              <input type="text" class="yte-setting-text-input" data-yte-text="autoRetryMustContain" value="${esc(settings.autoRetryMustContain)}" placeholder="选填，例如：</content> 或 【状态栏】">
+            </div>
+          ` : ''}
+        </div>
+      </div>
+    </section>
+  `;
+
+  if (!modal.open) {
+    try {
+      modal.showModal?.();
+    } catch (_) {
+      modal.setAttribute('open', '');
+    }
+  }
+}
+
+function openSettingsModal() {
+  renderSettingsModal();
+}
+
+function syncExtensionDrawerSettingsUi() {
+  const wrapper = document.getElementById('yte-settings-panel');
+  if (!wrapper) return;
+  const settings = getSettings();
+  wrapper.querySelectorAll('input[type="checkbox"][data-yte-setting]').forEach(box => {
+    const key = box.dataset.yteSetting;
+    if (key in settings) box.checked = Boolean(settings[key]);
+  });
+}
+
 function mountSettingsPanel() {
   const container = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
   if (!container || document.getElementById('yte-settings-panel')) return;
@@ -1513,7 +2041,13 @@ function mountSettingsPanel() {
         <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
       </div>
       <div class="inline-drawer-content">
-        <p class="yte-settings-desc">平时 100% 原生无痕（仅显示 <code>&lt; 2/3 &gt;</code>）；当你点击某楼的页码或左右箭头回看时，自动浮现该楼专属的收藏、备注、隐藏、重 roll 与分支工具栏。</p>
+        <p class="yte-settings-desc">平时 100% 原生无痕（仅显示 <code>&lt; 2/3 &gt;</code>）；点击页码或箭头回看时浮现收藏、备注、隐藏、重 roll 与分支工具栏。</p>
+        <div class="yte-drawer-actions">
+          <button type="button" class="menu_button menu_button_icon" data-yte-open-settings="1">
+            <i class="fa-solid fa-sliders"></i>
+            <span>打开重Roll助手设置页（含空回/截断自动重 Roll）</span>
+          </button>
+        </div>
         <label class="checkbox_label">
           <input type="checkbox" data-yte-setting="enabled" ${settings.enabled ? 'checked' : ''}>
           <span>启用「砚台 · 重Roll助手」</span>
@@ -1524,7 +2058,7 @@ function mountSettingsPanel() {
         </label>
         <label class="checkbox_label">
           <input type="checkbox" data-yte-setting="directRerollOnRightArrow" ${settings.directRerollOnRightArrow ? 'checked' : ''}>
-          <span>在历史楼层最后一页点右箭头 <code>&gt;</code> 时直接触发重 roll（默认关闭：点右箭头先展开工具栏防误触）</span>
+          <span>在历史楼层最后一页点右箭头 <code>&gt;</code> 时直接触发重 roll（默认关闭防误触）</span>
         </label>
         <label class="checkbox_label">
           <input type="checkbox" data-yte-setting="skipHiddenOnNativeSwipe" ${settings.skipHiddenOnNativeSwipe ? 'checked' : ''}>
@@ -1534,24 +2068,55 @@ function mountSettingsPanel() {
           <input type="checkbox" data-yte-setting="rescueOnRegenerate" ${settings.rescueOnRegenerate ? 'checked' : ''}>
           <span>防误删保护：点击菜单「重新生成 (Regenerate)」时自动保留本楼之前的重 roll</span>
         </label>
+        <label class="checkbox_label">
+          <input type="checkbox" data-yte-setting="autoRetryEnabled" ${settings.autoRetryEnabled ? 'checked' : ''}>
+          <span>空回 / 截断自动重 Roll（默认关闭，更多阈值与尾标请在上方「设置页」调整）</span>
+        </label>
       </div>
     </div>
   `;
+
+  wrapper.addEventListener('click', event => {
+    if (event.target.closest('[data-yte-open-settings="1"]')) {
+      openSettingsModal();
+    }
+  });
 
   wrapper.addEventListener('change', event => {
     const checkbox = event.target.closest('[data-yte-setting]');
     if (!checkbox) return;
     const key = checkbox.dataset.yteSetting;
-    const current = getSettings();
-    current[key] = Boolean(checkbox.checked);
-    saveSettings();
-    if (!current.enabled) {
-      restoreAllPreviews();
-    }
-    decorateAllMessages();
+    updateSettings({ [key]: Boolean(checkbox.checked) });
   });
 
   container.appendChild(wrapper);
+}
+
+// ============================================================================
+// Companion Control Registry Bridge (SillyTavern 伴侣互通)
+// ============================================================================
+function registerControlModule() {
+  const root = globalThis;
+  const registry = root[CONTROL_KEY] && typeof root[CONTROL_KEY] === 'object'
+    ? root[CONTROL_KEY]
+    : (root[CONTROL_KEY] = { version: 1, modules: new Map() });
+  if (!(registry.modules instanceof Map)) {
+    registry.modules = new Map();
+  }
+  registry.modules.set('yantai-echoes', {
+    id: 'yantai-echoes',
+    name: '砚台 · 重Roll助手',
+    version: ECHOES_VERSION,
+    getEnabled: () => Boolean(getSettings().enabled),
+    setEnabled: val => {
+      updateSettings({ enabled: Boolean(val) }, { notifyExternal: false });
+      return Boolean(getSettings().enabled);
+    },
+    getSettings: () => ({ ...getSettings() }),
+    updateSettings: patch => updateSettings(patch, { notifyExternal: false }),
+    openSettings: () => openSettingsModal(),
+  });
+  globalThis.dispatchEvent?.(new CustomEvent('yantai:control:updated'));
 }
 
 // ============================================================================
@@ -1565,6 +2130,7 @@ function bindEvents() {
 
   let delayedRefreshTimer1 = null;
   let delayedRefreshTimer2 = null;
+  let retryEvalTimer = 0;
   const refreshAll = () => {
     requestAnimationFrame(() => {
       decorateAllMessages();
@@ -1588,14 +2154,43 @@ function bindEvents() {
       previewMap.clear();
       pendingRegenerateRescue = null;
       lastObservedLatestSwipe = { mesId: -1, swipeId: -1 };
+      autoRetryState.isGenerating = false;
+      autoRetryState.userStopped = false;
+      autoRetryState.activeGenType = '';
+      if (retryEvalTimer) { clearTimeout(retryEvalTimer); retryEvalTimer = 0; }
+      resetAutoRetryCounters();
       closeOverviewModal();
       refreshAll();
+    });
+  }
+
+  if (eventTypes.GENERATION_STARTED) {
+    eventSource.on(eventTypes.GENERATION_STARTED, (type, _options, dryRun) => {
+      if (dryRun) return;
+      autoRetryState.isGenerating = true;
+      autoRetryState.userStopped = false;
+      autoRetryState.activeGenType = String(type || 'normal');
+      if (retryEvalTimer) { clearTimeout(retryEvalTimer); retryEvalTimer = 0; }
+      cancelPendingAutoRetry({ clearBanner: true });
+    });
+  }
+
+  if (eventTypes.GENERATION_STOPPED) {
+    eventSource.on(eventTypes.GENERATION_STOPPED, () => {
+      autoRetryState.isGenerating = false;
+      autoRetryState.userStopped = true;
+      if (retryEvalTimer) { clearTimeout(retryEvalTimer); retryEvalTimer = 0; }
+      cancelPendingAutoRetry({ clearBanner: true });
     });
   }
 
   if (eventTypes.GENERATION_AFTER_COMMANDS) {
     eventSource.on(eventTypes.GENERATION_AFTER_COMMANDS, (type, _params, dryRun) => {
       if (dryRun) return;
+      autoRetryState.activeGenType = String(type || 'normal');
+      if (type !== 'swipe') {
+        autoRetryState.userStopped = false;
+      }
       restoreAllPreviews();
 
       const settings = getSettings();
@@ -1652,6 +2247,7 @@ function bindEvents() {
 
   if (eventTypes.MESSAGE_SWIPED) {
     eventSource.on(eventTypes.MESSAGE_SWIPED, async (mesId) => {
+      cancelPendingAutoRetry({ clearBanner: true });
       const targetId = Number(mesId);
       const chat = ctx.chat;
       const message = chat?.[targetId];
@@ -1673,8 +2269,8 @@ function bindEvents() {
         const summary = summarizeMessageEchoes(message);
         if (meta.hidden && summary.visibleCount > 0) {
           const step = (prevSwipeId !== -1 && currentSwipeId < prevSwipeId) ? -1 : 1;
-          const nextVisible = findAdjacentVisibleSwipeId(message, currentSwipeId, step, { wrap: false });
-          if (nextVisible !== currentSwipeId) {
+          const nextVisible = findDirectionalVisibleSwipeId(message, currentSwipeId, step);
+          if (nextVisible !== -1 && nextVisible !== currentSwipeId) {
             isAutoSkippingHiddenSwipe = true;
             try {
               await setCanonicalSwipeOnMessage(targetId, nextVisible);
@@ -1682,6 +2278,21 @@ function bindEvents() {
             } finally {
               isAutoSkippingHiddenSwipe = false;
             }
+            return;
+          }
+          // 该方向上已无可见条目（例如键盘/手势撞进唯一隐藏项）：温和退回原可见项并展开底部栏方便点「已隐藏」恢复
+          const safeBack = (prevSwipeId !== -1 && prevSwipeId !== currentSwipeId && !getSwipeMeta(message, prevSwipeId).hidden)
+            ? prevSwipeId
+            : (summary.visibleIndices[0] ?? currentSwipeId);
+          if (safeBack !== currentSwipeId) {
+            isAutoSkippingHiddenSwipe = true;
+            try {
+              await setCanonicalSwipeOnMessage(targetId, safeBack, { keepExpanded: true });
+              lastObservedLatestSwipe = { mesId: targetId, swipeId: safeBack };
+            } finally {
+              isAutoSkippingHiddenSwipe = false;
+            }
+            notify(`该方向仅剩已隐藏条目，点下方「已隐藏 (${summary.hiddenCount})」可随时查看或恢复`, 'info');
             return;
           }
         }
@@ -1696,18 +2307,35 @@ function bindEvents() {
   }
 
   for (const evt of [
+    eventTypes.MESSAGE_SENT,
+    eventTypes.USER_MESSAGE_RENDERED,
+  ]) {
+    if (evt) {
+      eventSource.on(evt, () => {
+        resetAutoRetryCounters();
+        refreshAll();
+      });
+    }
+  }
+
+  for (const evt of [
     eventTypes.MESSAGE_RECEIVED,
     eventTypes.MESSAGE_UPDATED,
     eventTypes.MESSAGE_DELETED,
-    eventTypes.USER_MESSAGE_RENDERED,
     eventTypes.MORE_MESSAGES_LOADED,
   ]) {
     if (evt) eventSource.on(evt, refreshAll);
   }
   if (eventTypes.GENERATION_ENDED) {
     eventSource.on(eventTypes.GENERATION_ENDED, () => {
+      autoRetryState.isGenerating = false;
       refreshAll();
       scheduleFollowUpRefresh();
+      if (retryEvalTimer) clearTimeout(retryEvalTimer);
+      retryEvalTimer = setTimeout(() => {
+        retryEvalTimer = 0;
+        evaluateAutoRetryForLatestFloor();
+      }, 220);
     });
   }
 
@@ -1717,6 +2345,24 @@ function bindEvents() {
 function init() {
   document.addEventListener('click', onDocumentClickCapture, true);
   document.addEventListener('keydown', onDocumentKeyDown, true);
+  globalThis.addEventListener?.('yantai:echoes:settings-updated', () => {
+    const s = getSettings();
+    if (!s.enabled || !s.autoRetryEnabled) {
+      cancelPendingAutoRetry({ clearBanner: true });
+    }
+    if (!s.enabled) {
+      restoreAllPreviews();
+    }
+    syncExtensionDrawerSettingsUi();
+    if (document.getElementById(SETTINGS_MODAL_ID)?.open) {
+      renderSettingsModal();
+    }
+    decorateAllMessages();
+    if (modalState.open) {
+      renderOverviewModal();
+    }
+  });
+  registerControlModule();
 
   const tryBoot = () => {
     mountSettingsPanel();

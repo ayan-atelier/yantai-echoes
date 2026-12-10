@@ -6,7 +6,40 @@ export const DEFAULT_SETTINGS = Object.freeze({
   directRerollOnRightArrow: false,
   skipHiddenOnNativeSwipe: true,
   rescueOnRegenerate: true,
+  autoRetryEnabled: false,
+  autoRetryOnEmpty: true,
+  autoRetryMinChars: 12,
+  autoRetryOnTruncated: true,
+  autoRetryMustContain: '',
+  autoRetryMaxAttempts: 2,
+  autoRetryHideFailed: true,
+  autoRetryDelayMs: 1200,
 });
+
+export function normalizeSettings(raw = {}) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const pickBool = (val, fb) => (typeof val === 'boolean' ? val : fb);
+  const clampInt = (val, min, max, fb) => {
+    const n = Math.round(Number(val));
+    if (!Number.isFinite(n)) return fb;
+    return Math.min(max, Math.max(min, n));
+  };
+  return {
+    enabled: pickBool(src.enabled, DEFAULT_SETTINGS.enabled),
+    enableHistoricalSwipes: pickBool(src.enableHistoricalSwipes, DEFAULT_SETTINGS.enableHistoricalSwipes),
+    directRerollOnRightArrow: pickBool(src.directRerollOnRightArrow, DEFAULT_SETTINGS.directRerollOnRightArrow),
+    skipHiddenOnNativeSwipe: pickBool(src.skipHiddenOnNativeSwipe, DEFAULT_SETTINGS.skipHiddenOnNativeSwipe),
+    rescueOnRegenerate: pickBool(src.rescueOnRegenerate, DEFAULT_SETTINGS.rescueOnRegenerate),
+    autoRetryEnabled: pickBool(src.autoRetryEnabled, DEFAULT_SETTINGS.autoRetryEnabled),
+    autoRetryOnEmpty: pickBool(src.autoRetryOnEmpty, DEFAULT_SETTINGS.autoRetryOnEmpty),
+    autoRetryMinChars: clampInt(src.autoRetryMinChars, 0, 500, DEFAULT_SETTINGS.autoRetryMinChars),
+    autoRetryOnTruncated: pickBool(src.autoRetryOnTruncated, DEFAULT_SETTINGS.autoRetryOnTruncated),
+    autoRetryMustContain: String(src.autoRetryMustContain ?? DEFAULT_SETTINGS.autoRetryMustContain).trim().slice(0, 240),
+    autoRetryMaxAttempts: clampInt(src.autoRetryMaxAttempts, 1, 5, DEFAULT_SETTINGS.autoRetryMaxAttempts),
+    autoRetryHideFailed: pickBool(src.autoRetryHideFailed, DEFAULT_SETTINGS.autoRetryHideFailed),
+    autoRetryDelayMs: clampInt(src.autoRetryDelayMs, 300, 5000, DEFAULT_SETTINGS.autoRetryDelayMs),
+  };
+}
 
 /**
  * Compute a lightweight deterministic fingerprint for a swipe text so notes/stars/hidden
@@ -41,11 +74,18 @@ export function extractCleanPreview(rawText) {
     return { cleanText: '', preview: '（空白内容）', charCount: 0 };
   }
 
-  // Remove common reasoning / thinking / CoT wrappers and style/script blocks
-  const withoutThinking = text
-    .replace(/<(thinking|think|cot|thought|reasoning)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+  // Remove common reasoning / thinking / CoT / Chinese audit wrappers and style/script blocks
+  let withoutThinking = text
+    .replace(/<(thinking|think|cot|thought|reasoning|analysis|reflection|review|audit|status|statusbar)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(?:多重审核|自我审核|审核|审校|自检|思考|思考过程|推理|推理过程|思维链|状态栏)\b[^>]*>[\s\S]*?<\/(?:多重审核|自我审核|审核|审校|自检|思考|思考过程|推理|推理过程|思维链|状态栏)>/gi, '')
     .replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
     .replace(/<!--[\s\S]*?-->/g, '');
+
+  const orphanClose = withoutThinking.match(/<\/(?:think|thinking|thought|reasoning|cot|多重审核|审核|思考|推理)\s*>/i);
+  if (orphanClose && typeof orphanClose.index === 'number') {
+    const after = withoutThinking.slice(orphanClose.index + orphanClose[0].length);
+    if (after.trim()) withoutThinking = after;
+  }
 
   // Try removing <details> blocks (often used for status bars / folded thoughts),
   // but fall back if the entire message was inside <details>.
@@ -263,6 +303,145 @@ export function findAdjacentVisibleSwipeId(message, currentSwipeId, step = 1, { 
     }
     return wrap ? pool[pool.length - 1] : (pool[0] ?? 0);
   }
+}
+
+/**
+ * Strictly search for the nearest visible (non-hidden) swipe ONLY in `step` direction.
+ * Returns `-1` when no visible swipe exists ahead/behind `currentSwipeId`, preventing
+ * ping-pong bounce-backs when the user hides the latest or earliest swipe.
+ * @param {object} message
+ * @param {number} currentSwipeId
+ * @param {number} step -1 for previous, +1 for next
+ * @returns {number}
+ */
+export function findDirectionalVisibleSwipeId(message, currentSwipeId, step = 1) {
+  const summary = summarizeMessageEchoes(message);
+  if (summary.total <= 1 || summary.visibleIndices.length === 0) return -1;
+  if (step >= 0) {
+    const next = summary.visibleIndices.find(idx => idx > currentSwipeId);
+    return next !== undefined ? next : -1;
+  }
+  for (let i = summary.visibleIndices.length - 1; i >= 0; i--) {
+    if (summary.visibleIndices[i] < currentSwipeId) {
+      return summary.visibleIndices[i];
+    }
+  }
+  return -1;
+}
+
+/**
+ * Inspect a newly generated AI message for empty-reply or likely truncation conditions.
+ * Pure, deterministic detector used by optional "空回 / 截断自动重 Roll".
+ * @param {string} rawText
+ * @param {object} [rawSettings]
+ * @returns {{ shouldRetry: boolean, reason: string, label: string }}
+ */
+export function detectAutoRetryReason(rawText, rawSettings = {}) {
+  const settings = normalizeSettings(rawSettings);
+  if (!settings.autoRetryEnabled) {
+    return { shouldRetry: false, reason: '', label: '' };
+  }
+
+  const raw = String(rawText ?? '');
+  const trimmedRaw = raw.trim();
+
+  // 1. Unclosed <think> / <thinking> block with no closing tag after it (classic truncation mid-thought)
+  if (settings.autoRetryOnTruncated && trimmedRaw) {
+    const lastThinkOpen = Math.max(
+      trimmedRaw.toLowerCase().lastIndexOf('<think>'),
+      trimmedRaw.toLowerCase().lastIndexOf('<thinking>'),
+    );
+    const lastThinkClose = Math.max(
+      trimmedRaw.toLowerCase().lastIndexOf('</think>'),
+      trimmedRaw.toLowerCase().lastIndexOf('</thinking>'),
+    );
+    if (lastThinkOpen >= 0 && lastThinkOpen > lastThinkClose) {
+      return {
+        shouldRetry: true,
+        reason: 'unclosed_tag',
+        label: '思考过程未闭合（疑似截断）',
+      };
+    }
+  }
+
+  const { cleanText, charCount } = extractCleanPreview(raw);
+
+  // 2. Empty or below minimum character count
+  if (settings.autoRetryOnEmpty) {
+    if (!trimmedRaw || charCount === 0) {
+      return {
+        shouldRetry: true,
+        reason: 'empty',
+        label: '空回（未输出正文）',
+      };
+    }
+    if (settings.autoRetryMinChars > 0 && charCount < settings.autoRetryMinChars) {
+      return {
+        shouldRetry: true,
+        reason: 'too_short',
+        label: `正文过短（仅 ${charCount} 字，低于 ${settings.autoRetryMinChars} 字）`,
+      };
+    }
+  }
+
+  // 3. Optional required closing markers / keywords
+  if (settings.autoRetryMustContain) {
+    const markers = settings.autoRetryMustContain
+      .split(/[,，\n]+/)
+      .map(s => s.trim())
+      .filter(Boolean);
+    for (const marker of markers) {
+      if (!raw.includes(marker)) {
+        return {
+          shouldRetry: true,
+          reason: 'missing_marker',
+          label: `缺少指定尾标「${marker}」`,
+        };
+      }
+    }
+  }
+
+  // 4. Truncation heuristics (unclosed code fence, unclosed <details>, abrupt mid-sentence ending)
+  if (settings.autoRetryOnTruncated && trimmedRaw) {
+    const fenceMatches = raw.match(/```/g);
+    if (fenceMatches && fenceMatches.length % 2 === 1) {
+      return {
+        shouldRetry: true,
+        reason: 'unclosed_code',
+        label: '代码块未闭合（疑似截断）',
+      };
+    }
+
+    const detailsOpens = (raw.match(/<details\b[^>]*>/gi) || []).length;
+    const detailsCloses = (raw.match(/<\/details\s*>/gi) || []).length;
+    if (detailsOpens > detailsCloses) {
+      return {
+        shouldRetry: true,
+        reason: 'unclosed_tag',
+        label: '折叠块未闭合（疑似截断）',
+      };
+    }
+
+    // Abrupt ending check only for substantial replies (>= 40 chars) and when raw text doesn't end with an HTML closing tag
+    if (charCount >= 40 && !/<\/[a-zA-Z0-9_-]+\s*>\s*$/.test(trimmedRaw)) {
+      const cleanLines = cleanText
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .filter(Boolean);
+      const lastLine = cleanLines[cleanLines.length - 1] || '';
+      const strippedTail = lastLine.replace(/[\s*_~`]+$/g, '').trim();
+      const validEndRe = /[。！？…\.!\?~～—─\-”’"'」』】》〉）\)\]\}>·•✨♥♡❤]$/u;
+      if (strippedTail.length >= 6 && !validEndRe.test(strippedTail)) {
+        return {
+          shouldRetry: true,
+          reason: 'abrupt_ending',
+          label: '末尾停在半截句（疑似截断）',
+        };
+      }
+    }
+  }
+
+  return { shouldRetry: false, reason: '', label: '' };
 }
 
 /**

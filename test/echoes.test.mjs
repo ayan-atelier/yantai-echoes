@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_SETTINGS,
+  detectAutoRetryReason,
   extractCleanPreview,
   findAdjacentVisibleSwipeId,
+  findDirectionalVisibleSwipeId,
   getSwipeMeta,
   hashSwipeText,
   mergeRescuedSwipesOnRegenerate,
+  normalizeSettings,
   setSwipeMeta,
   summarizeMessageEchoes,
 } from '../core.js';
@@ -101,3 +105,85 @@ test('mergeRescuedSwipesOnRegenerate preserves all previous swipes and metadata 
   assert.equal(getSwipeMeta(newMessage, 0).note, '保留版');
   assert.equal(hashSwipeText('第1版').length > 3, true);
 });
+
+test('v1.1.0 findDirectionalVisibleSwipeId prevents ping-pong lock when hiding #2 of 2 swipes', () => {
+  const message = {
+    mes: '第1版',
+    swipe_id: 0,
+    swipes: ['第1版', '第2版（已隐藏）'],
+    swipe_info: [{}, {}],
+  };
+  setSwipeMeta(message, 1, { hidden: true });
+
+  // Stepping right from #1 finds NO visible swipe ahead (-1), so right arrow can cleanly roll #3
+  assert.equal(findDirectionalVisibleSwipeId(message, 0, 1), -1);
+  // Stepping left from #1 also finds -1
+  assert.equal(findDirectionalVisibleSwipeId(message, 0, -1), -1);
+
+  // With 3 swipes where #2 is hidden, stepping right from #1 skips straight to #3 (index 2)
+  message.swipes.push('第3版');
+  message.swipe_info.push({});
+  assert.equal(findDirectionalVisibleSwipeId(message, 0, 1), 2);
+  assert.equal(findDirectionalVisibleSwipeId(message, 2, -1), 0);
+});
+
+test('v1.1.0 detectAutoRetryReason accurately catches empty, too-short, unclosed tags/code, missing markers & abrupt endings without false positives', () => {
+  // Disabled by default -> never retries
+  assert.equal(DEFAULT_SETTINGS.autoRetryEnabled, false);
+  assert.equal(detectAutoRetryReason('', DEFAULT_SETTINGS).shouldRetry, false);
+
+  const enabled = normalizeSettings({ autoRetryEnabled: true });
+
+  // 1) Pure empty or thinking-only reply
+  assert.equal(detectAutoRetryReason('   ', enabled).reason, 'empty');
+  assert.equal(detectAutoRetryReason('<think>只输出了思考没有正文</think>', enabled).reason, 'empty');
+
+  // 2) Too short below threshold (default 12)
+  assert.equal(detectAutoRetryReason('好的。', enabled).reason, 'too_short');
+  assert.equal(
+    detectAutoRetryReason('好的。', { ...enabled, autoRetryMinChars: 0 }).shouldRetry,
+    false,
+    '阈值设为 0（仅纯空回）时短句不得误判',
+  );
+
+  // 3) Unclosed <think>, unclosed code fence, unclosed <details>
+  assert.equal(detectAutoRetryReason('<think>推理说到一半断掉了', enabled).reason, 'unclosed_tag');
+  assert.equal(
+    detectAutoRetryReason('这是一段正常长度的剧情描写，然后进入代码块：\n```json\n{"hp": 100', enabled).reason,
+    'unclosed_code',
+  );
+  assert.equal(
+    detectAutoRetryReason('<details><summary>状态栏</summary>写到一半就断了没有闭合标签', enabled).reason,
+    'unclosed_tag',
+  );
+
+  // 4) Required closing marker
+  const withMarker = normalizeSettings({ autoRetryEnabled: true, autoRetryMustContain: '</content>' });
+  assert.equal(
+    detectAutoRetryReason('这是一段很完整的剧情结尾，可惜缺少预设要求输出的闭合尾标。', withMarker).reason,
+    'missing_marker',
+  );
+  assert.equal(
+    detectAutoRetryReason('这是一段很完整的剧情结尾，带上了预设闭合尾标。</content>', withMarker).shouldRetry,
+    false,
+  );
+
+  // 5) Abrupt mid-sentence ending vs normal finished prose
+  assert.equal(
+    detectAutoRetryReason('夜雨打在玻璃窗上，他缓缓转过身，看着站在走廊尽头淋湿肩膀的你，伸出手轻轻拂过你眉梢未干的', enabled).reason,
+    'abrupt_ending',
+  );
+  assert.equal(
+    detectAutoRetryReason('夜雨打在玻璃窗上，他缓缓转过身，看着站在走廊尽头淋湿肩膀的你，伸出手轻轻拂过你眉梢未干的雨水。', enabled).shouldRetry,
+    false,
+  );
+  assert.equal(
+    detectAutoRetryReason('夜雨打在玻璃窗上，他缓缓转过身看着你轻声道：「进来吧，外面风太大了。」', enabled).shouldRetry,
+    false,
+  );
+
+  // 6) extractCleanPreview strips Chinese audit/thinking wrappers
+  const cnPreview = extractCleanPreview('<多重审核>审校细节</多重审核>\n他推开窗，听见檐下风铃轻响。');
+  assert.equal(cnPreview.preview, '他推开窗，听见檐下风铃轻响。');
+});
+
