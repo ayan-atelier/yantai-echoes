@@ -1,22 +1,26 @@
 import {
   DEFAULT_SETTINGS,
+  collectChatFavorites,
   detectAutoRetryReason,
   extractCleanPreview,
   findAdjacentVisibleSwipeId,
   findDirectionalVisibleSwipeId,
   getMessageSwipes,
   getSwipeMeta,
+  isEchoesEligibleMessage,
   mergeRescuedSwipesOnRegenerate,
   normalizeSettings,
   setSwipeMeta,
   summarizeMessageEchoes,
-} from './core.js?v=1.1.0';
+} from './core.js?v=1.1.1';
 
 const EXTENSION_KEY = 'yantai_echoes';
-const ECHOES_VERSION = '1.1.0';
+const ECHOES_VERSION = '1.1.1';
 const CONTROL_KEY = Symbol.for('yantai.control.registry.v1');
 const MODAL_ID = 'yte-overview-modal';
+const FAVORITES_MODAL_ID = 'yte-favorites-modal';
 const SETTINGS_MODAL_ID = 'yte-settings-modal';
+const WAND_FAV_BTN_ID = 'yte-wand-favorites-btn';
 
 // 移动端浏览器 / WebView 破除 style.css 强缓存
 try {
@@ -112,12 +116,16 @@ function updateSettings(patch = null, { notifyExternal = true } = {}) {
     cancelPendingAutoRetry();
   }
   syncExtensionDrawerSettingsUi();
+  syncWandFavoritesButton();
   if (document.getElementById(SETTINGS_MODAL_ID)?.open) {
     renderSettingsModal();
   }
   decorateAllMessages();
   if (modalState.open) {
     renderOverviewModal();
+  }
+  if (favoritesModalState.open) {
+    renderFavoritesOverviewModal();
   }
   if (notifyExternal) {
     globalThis.dispatchEvent?.(new CustomEvent('yantai:echoes:settings-updated'));
@@ -399,17 +407,28 @@ function decorateMessageElement(mesId) {
     mesEl.removeAttribute('data-yte-multi');
     mesEl.removeAttribute('data-yte-can-left');
     mesEl.removeAttribute('data-yte-previewing');
+    mesEl.removeAttribute('data-yte-hidden-floor');
+    mesEl.removeAttribute('data-yte-hidden-latest');
     return;
   }
 
   const message = chat[mesId];
-  if (isOpeningGreetingFloor(mesId) || message.is_user || message.is_system || message.extra?.isSmallSys || message.extra?.swipeable === false) {
+  if (!isEchoesEligibleMessage(mesId, message)) {
     existingDock?.remove();
     mesEl.removeAttribute('data-yte-historical');
     mesEl.removeAttribute('data-yte-multi');
     mesEl.removeAttribute('data-yte-can-left');
     mesEl.removeAttribute('data-yte-previewing');
+    mesEl.removeAttribute('data-yte-hidden-floor');
+    mesEl.removeAttribute('data-yte-hidden-latest');
     return;
+  }
+
+  const isHiddenFloor = Boolean(message.is_system);
+  if (isHiddenFloor) {
+    mesEl.setAttribute('data-yte-hidden-floor', 'true');
+  } else {
+    mesEl.removeAttribute('data-yte-hidden-floor');
   }
 
   const summary = summarizeMessageEchoes(message);
@@ -445,6 +464,7 @@ function decorateMessageElement(mesId) {
 
   if (!isLatestMessage && settings.enableHistoricalSwipes) {
     mesEl.setAttribute('data-yte-historical', 'true');
+    mesEl.removeAttribute('data-yte-hidden-latest');
     mesEl.setAttribute('data-yte-multi', summary.total > 1 ? 'true' : 'false');
     mesEl.setAttribute('data-yte-can-left', canSwipeLeft ? 'true' : 'false');
     if (leftEl) {
@@ -463,11 +483,18 @@ function decorateMessageElement(mesId) {
     mesEl.removeAttribute('data-yte-historical');
     mesEl.setAttribute('data-yte-multi', summary.total > 1 ? 'true' : 'false');
     mesEl.setAttribute('data-yte-can-left', canSwipeLeft ? 'true' : 'false');
-    if (summary.total > 1 && !isHostHidingSwipes && !isOverswipeGenerating) {
-      mesEl.classList.add('swipes_visible');
+    if (isHiddenFloor) {
+      mesEl.setAttribute('data-yte-hidden-latest', 'true');
+    } else {
+      mesEl.removeAttribute('data-yte-hidden-latest');
+    }
+    if ((summary.total > 1 || isHiddenFloor) && !isHostHidingSwipes && !isOverswipeGenerating) {
+      if (summary.total > 1) {
+        mesEl.classList.add('swipes_visible');
+      }
       if (leftEl) {
-        leftEl.hidden = false;
-        if (leftEl.style.display === 'none') {
+        leftEl.hidden = isHiddenFloor ? !canSwipeLeft : false;
+        if ((!isHiddenFloor || canSwipeLeft) && leftEl.style.display === 'none') {
           leftEl.style.display = '';
         }
       }
@@ -480,6 +507,7 @@ function decorateMessageElement(mesId) {
     }
   } else {
     mesEl.removeAttribute('data-yte-historical');
+    mesEl.removeAttribute('data-yte-hidden-latest');
     mesEl.removeAttribute('data-yte-multi');
     mesEl.removeAttribute('data-yte-can-left');
   }
@@ -537,6 +565,12 @@ function decorateMessageElement(mesId) {
     ? `<span class="yte-status is-preview">当前 <b>#${activeSwipeId + 1}/${summary.total}</b> <small>（仅预览）</small></span>`
     : `<span class="yte-status">当前 <b>#${activeSwipeId + 1}/${summary.total}</b>${summary.hiddenCount ? ` <small>（已藏 ${summary.hiddenCount}）</small>` : ''}</span>`;
 
+  const hiddenFloorTagHtml = isHiddenFloor
+    ? `<span class="yte-floor-hidden-tag" title="该楼层已隐藏，不影响主线上下文">已隐藏楼层</span>`
+    : '';
+
+  const chatFavSummary = collectChatFavorites(chat);
+
   const noteBadgeHtml = activeMeta.note && !state?.editingNote
     ? `<button type="button" class="yte-note-tag" data-action="edit-note" data-mesid="${mesId}" data-swipeid="${activeSwipeId}" title="点击修改备注"><i class="fa-solid fa-tag"></i> ${esc(activeMeta.note)}</button>`
     : '';
@@ -554,6 +588,7 @@ function decorateMessageElement(mesId) {
       <div class="yte-bar-top">
         <div class="yte-bar-info">
           ${statusHtml}
+          ${hiddenFloorTagHtml}
           ${noteBadgeHtml}
         </div>
         <div class="yte-bar-top-actions">
@@ -568,6 +603,9 @@ function decorateMessageElement(mesId) {
       <div class="yte-bar-mid">
         <button type="button" class="yte-btn" data-action="open-modal" data-mesid="${mesId}" title="查看本楼全部 ${summary.total} 条可能、搜索或恢复隐藏条目">
           <i class="fa-solid fa-layer-group"></i> 全部 (${summary.total})
+        </button>
+        <button type="button" class="yte-btn ${chatFavSummary.totalCount > 0 ? 'is-starred' : ''}" data-action="open-favorites" data-mesid="${mesId}" title="一键查看当前聊天里所有收藏/备注过的楼层并直接跳转">
+          <i class="fa-solid fa-star"></i> 收藏总览${chatFavSummary.totalCount > 0 ? ` (${chatFavSummary.totalCount})` : ''}
         </button>
         ${summary.hiddenCount > 0 ? `
           <button type="button" class="yte-btn yte-btn-hidden-shortcut" data-action="open-modal-hidden" data-mesid="${mesId}" title="直接查看并一键恢复本楼已隐藏的 ${summary.hiddenCount} 条可能">
@@ -784,7 +822,11 @@ async function rollHistoricalMessage(mesId) {
   const chat = ctx?.chat;
   if (!ctx || !Array.isArray(chat) || !chat[mesId]) return;
 
-  if (mesId === chat.length - 1) {
+  const message = chat[mesId];
+  const isLatestFloor = mesId === chat.length - 1;
+  const isHiddenFloor = Boolean(message.is_system);
+
+  if (isLatestFloor && !isHiddenFloor) {
     await triggerFreshLatestSwipe(mesId);
     return;
   }
@@ -794,8 +836,7 @@ async function rollHistoricalMessage(mesId) {
     return;
   }
 
-  const message = chat[mesId];
-  if (message.is_user || message.is_system) return;
+  if (!isEchoesEligibleMessage(mesId, message)) return;
 
   // Restore any previews on earlier floors so prompt context up to mesId - 1 is canonical
   restoreAllPreviews(mesId);
@@ -825,11 +866,17 @@ async function rollHistoricalMessage(mesId) {
     if (typeof origSaveChat === 'function') {
       ctx.saveChat = async () => {};
     }
+    if (isHiddenFloor) {
+      message.is_system = false;
+    }
     eventSource?.on?.(eventTypes.GENERATE_AFTER_DATA, onAfterData);
     try {
       await ctx.generate('swipe', {}, true);
     } finally {
       eventSource?.removeListener?.(eventTypes.GENERATE_AFTER_DATA, onAfterData);
+      if (isHiddenFloor) {
+        message.is_system = true;
+      }
       chat.push(...tailMessages);
       if (typeof origSaveChat === 'function') {
         ctx.saveChat = origSaveChat;
@@ -929,8 +976,13 @@ async function rollHistoricalMessage(mesId) {
     const newSwipeId = message.swipes.length - 1;
     await persistChatNow();
 
-    applyInPlacePreview(mesId, newSwipeId, { expandBar: true });
-    notify(`已在第 #${mesId} 楼重 roll 出第 #${newSwipeId + 1} 条（仅预览，原路线与后续楼层均未改动）`, 'success');
+    if (isLatestFloor && isHiddenFloor) {
+      await setCanonicalSwipeOnMessage(mesId, newSwipeId, { keepExpanded: true });
+      notify(`已在第 #${mesId} 楼（已隐藏）重 roll 出第 #${newSwipeId + 1} 条（仍保持隐藏状态）`, 'success');
+    } else {
+      applyInPlacePreview(mesId, newSwipeId, { expandBar: true });
+      notify(`已在第 #${mesId} 楼重 roll 出第 #${newSwipeId + 1} 条（仅预览，原路线与后续楼层均未改动）`, 'success');
+    }
   } catch (err) {
     console.error('[重Roll助手] 历史楼层重 roll 失败:', err);
     notify(`重 roll 失败：${err?.message || String(err)}`, 'error');
@@ -1096,6 +1148,9 @@ function renderOverviewModal({ rebuildShell = false } = {}) {
         <header class="yte-modal-head">
           <h3 class="yte-modal-title"></h3>
           <div class="yte-modal-head-actions">
+            <button type="button" class="yte-btn" data-modal-action="open-favorites" title="查看当前聊天全部已收藏/备注过的楼层">
+              <i class="fa-solid fa-star"></i> 收藏总览
+            </button>
             <button type="button" class="yte-btn" data-modal-action="open-settings" title="重Roll助手设置">
               <i class="fa-solid fa-gear"></i> 设置
             </button>
@@ -1377,6 +1432,11 @@ async function onModalClick(event) {
     openSettingsModal();
     return;
   }
+  if (action === 'open-favorites') {
+    closeOverviewModal();
+    openFavoritesOverviewModal();
+    return;
+  }
   if (action === 'unhide-all') {
     const swipes = getMessageSwipes(message);
     let restored = 0;
@@ -1493,13 +1553,8 @@ async function onModalClick(event) {
   }
   if (action === 'copy-text') {
     const swipes = getMessageSwipes(message);
-    const text = String(swipes[swipeId] ?? '');
-    try {
-      await navigator.clipboard.writeText(text);
-      notify(`已复制第 #${swipeId + 1} 条正文`, 'success');
-    } catch (_) {
-      notify('复制失败，请手动选中复制', 'warning');
-    }
+    const ok = await copyTextWithFallback(swipes[swipeId] ?? '');
+    notify(ok ? `已复制第 #${swipeId + 1} 条正文` : '复制失败，请手动选中复制', ok ? 'success' : 'warning');
     return;
   }
   if (action === 'preview-in-floor') {
@@ -1542,6 +1597,394 @@ async function onModalClick(event) {
     await setCanonicalSwipeOnMessage(mesId, swipeId, { keepExpanded: true });
     renderOverviewModal();
     notify(`已将第 #${swipeId + 1} 条设为第 #${mesId} 楼的当前生效路线（AI 将读取此段）`, 'success');
+  }
+}
+
+// ============================================================================
+// Chat-Wide Favorites Overview Modal ("收藏总览" 一键查看与跳楼)
+// ============================================================================
+const favoritesModalState = {
+  open: false,
+  filter: 'all', // 'all' | 'starred' | 'noted' | 'hidden-floor'
+  query: '',
+  expandedKeys: new Set(),
+};
+
+async function copyTextWithFallback(text) {
+  const str = String(text ?? '');
+  try {
+    if (navigator?.clipboard?.writeText) {
+      await navigator.clipboard.writeText(str);
+      return true;
+    }
+  } catch (_) {
+    // fallback below
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = str;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    ta.style.left = '-9999px';
+    const host = document.querySelector('dialog[open]') || document.body;
+    host.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand?.('copy');
+    ta.remove();
+    return Boolean(ok);
+  } catch (_) {
+    return false;
+  }
+}
+
+async function ensureFloorInDom(mesId) {
+  let mesEl = document.querySelector(`#chat .mes[mesid="${mesId}"]`);
+  if (mesEl) return mesEl;
+
+  // 若目标楼层在更早期未被酒馆渲染进 DOM，尝试自动触发「显示更多消息」加载
+  for (let tries = 0; tries < 8; tries++) {
+    const loadMoreBtn = document.getElementById('show_more_messages');
+    if (!loadMoreBtn || loadMoreBtn.hidden) break;
+    const style = globalThis.getComputedStyle?.(loadMoreBtn);
+    if (style && (style.display === 'none' || style.visibility === 'hidden')) break;
+    loadMoreBtn.click();
+    await new Promise(resolve => setTimeout(resolve, 140));
+    mesEl = document.querySelector(`#chat .mes[mesid="${mesId}"]`);
+    if (mesEl) return mesEl;
+  }
+  return document.querySelector(`#chat .mes[mesid="${mesId}"]`);
+}
+
+function flashJumpedFloor(mesEl) {
+  if (!mesEl) return;
+  mesEl.classList.remove('yte-jump-flash');
+  // 强制重排以重新触发脉冲动画
+  void mesEl.offsetWidth;
+  mesEl.classList.add('yte-jump-flash');
+  setTimeout(() => mesEl.classList.remove('yte-jump-flash'), 1700);
+}
+
+async function jumpToFloorAndSwipe(mesId, swipeId) {
+  const ctx = getCtx();
+  const chat = ctx?.chat;
+  const message = chat?.[mesId];
+  if (!ctx || !Array.isArray(chat) || !message) {
+    notify('未找到目标楼层，可能已切换对话', 'warning');
+    return;
+  }
+
+  const mesEl = await ensureFloorInDom(mesId);
+  if (!mesEl) {
+    notify(`第 #${mesId} 楼尚未加载进当前聊天视图，请先点击聊天气泡顶部的「显示更多消息」后再跳转`, 'warning');
+    return;
+  }
+
+  const isLatestMessage = mesId === chat.length - 1;
+  const wasHiddenSwipe = getSwipeMeta(message, swipeId).hidden;
+  if (wasHiddenSwipe) {
+    setSwipeMeta(message, swipeId, { hidden: false });
+    persistChatQuietly();
+  }
+
+  if (isLatestMessage) {
+    await setCanonicalSwipeOnMessage(mesId, swipeId, { keepExpanded: true });
+  } else {
+    applyInPlacePreview(mesId, swipeId, { expandBar: true });
+  }
+
+  const scrollOnce = (behavior) => {
+    const liveEl = document.querySelector(`#chat .mes[mesid="${mesId}"]`) || mesEl;
+    liveEl?.scrollIntoView?.({ behavior, block: 'center' });
+    return liveEl;
+  };
+
+  const firstEl = scrollOnce('smooth');
+  flashJumpedFloor(firstEl);
+  // 若目标楼层或周边楼层刚从流式休眠/内容延迟渲染中唤醒，短延迟再微校准一次位置
+  setTimeout(() => {
+    const liveEl = scrollOnce('auto');
+    flashJumpedFloor(liveEl);
+  }, 180);
+
+  if (wasHiddenSwipe) {
+    notify(`已跳转至第 #${mesId} 楼并恢复显示第 #${swipeId + 1} 条`, 'success');
+  }
+}
+
+function closeFavoritesOverviewModal() {
+  favoritesModalState.open = false;
+  const modal = document.getElementById(FAVORITES_MODAL_ID);
+  if (modal) {
+    try {
+      if (typeof modal.close === 'function' && modal.open) {
+        modal.close();
+      }
+    } catch (_) {
+      // ignore
+    }
+    modal.remove();
+  }
+}
+
+function openFavoritesOverviewModal({ initialFilter = 'all' } = {}) {
+  const ctx = getCtx();
+  if (!Array.isArray(ctx?.chat) || ctx.chat.length <= 1) {
+    notify('请先进入一段角色对话再查看收藏总览', 'info');
+    return;
+  }
+
+  favoritesModalState.open = true;
+  favoritesModalState.filter = ['all', 'starred', 'noted', 'hidden-floor'].includes(initialFilter)
+    ? initialFilter
+    : 'all';
+  favoritesModalState.query = '';
+  favoritesModalState.expandedKeys = new Set();
+
+  renderFavoritesOverviewModal({ rebuildShell: true });
+}
+
+function renderFavoritesOverviewModal({ rebuildShell = false } = {}) {
+  if (!favoritesModalState.open) return;
+  const ctx = getCtx();
+  const chat = ctx?.chat;
+  if (!Array.isArray(chat)) {
+    closeFavoritesOverviewModal();
+    return;
+  }
+
+  const favData = collectChatFavorites(chat);
+  if (favoritesModalState.filter === 'hidden-floor' && favData.hiddenFloorCount === 0) {
+    favoritesModalState.filter = 'all';
+  }
+
+  let modal = document.getElementById(FAVORITES_MODAL_ID);
+  let needShell = rebuildShell || !modal;
+  if (!modal) {
+    modal = document.createElement('dialog');
+    modal.id = FAVORITES_MODAL_ID;
+    modal.className = 'yte-modal-dialog yte-fav-dialog';
+    modal.addEventListener('click', onFavoritesModalClick);
+    modal.addEventListener('input', onFavoritesModalInput);
+    modal.addEventListener('keydown', onFavoritesModalKeyDown);
+    modal.addEventListener('close', () => {
+      favoritesModalState.open = false;
+      modal.remove();
+    });
+    document.body.appendChild(modal);
+    needShell = true;
+  }
+  if (!modal.open) {
+    try {
+      modal.showModal?.();
+    } catch (_) {
+      modal.setAttribute('open', '');
+    }
+  }
+
+  if (needShell || !modal.querySelector('.yte-modal-list')) {
+    modal.innerHTML = `
+      <section class="yte-modal yte-fav-modal" aria-label="收藏总览">
+        <header class="yte-modal-head">
+          <h3 class="yte-modal-title"></h3>
+          <div class="yte-modal-head-actions">
+            <button type="button" class="yte-modal-close" data-fav-action="close" title="关闭"><i class="fa-solid fa-xmark"></i></button>
+          </div>
+        </header>
+        <div class="yte-modal-toolbar">
+          <div class="yte-filter-tabs" role="tablist"></div>
+          <input type="search" class="yte-search-input" value="${esc(favoritesModalState.query)}" placeholder="搜索楼层号、备注或正文关键词…">
+        </div>
+        <div class="yte-modal-list"></div>
+      </section>
+    `;
+  }
+
+  const titleEl = modal.querySelector('.yte-modal-title');
+  if (titleEl) {
+    const floorTip = favData.floorCount > 0 ? `<small class="yte-ver-tag">共 ${favData.floorCount} 个楼层</small>` : '';
+    titleEl.innerHTML = `<i class="fa-solid fa-star"></i> 收藏总览 (${favData.totalCount}) ${floorTip}`;
+  }
+
+  const tabsEl = modal.querySelector('.yte-filter-tabs');
+  if (tabsEl) {
+    tabsEl.innerHTML = `
+      <button type="button" class="yte-filter-tab ${favoritesModalState.filter === 'all' ? 'is-active' : ''}" data-fav-action="filter" data-filter="all">
+        全部 (${favData.totalCount})
+      </button>
+      <button type="button" class="yte-filter-tab ${favoritesModalState.filter === 'starred' ? 'is-active' : ''}" data-fav-action="filter" data-filter="starred">
+        ★ 仅星标 (${favData.starredCount})
+      </button>
+      <button type="button" class="yte-filter-tab ${favoritesModalState.filter === 'noted' ? 'is-active' : ''}" data-fav-action="filter" data-filter="noted">
+        含备注 (${favData.notedCount})
+      </button>
+      ${favData.hiddenFloorCount > 0 ? `
+        <button type="button" class="yte-filter-tab ${favoritesModalState.filter === 'hidden-floor' ? 'is-active' : ''}" data-fav-action="filter" data-filter="hidden-floor">
+          隐藏楼层 (${favData.hiddenFloorCount})
+        </button>
+      ` : ''}
+    `;
+  }
+
+  const q = favoritesModalState.query.trim().toLowerCase();
+  const filtered = favData.items.filter(item => {
+    if (favoritesModalState.filter === 'starred' && !item.starred) return false;
+    if (favoritesModalState.filter === 'noted' && !item.note) return false;
+    if (favoritesModalState.filter === 'hidden-floor' && !item.isHiddenFloor) return false;
+    if (q) {
+      const hay = `${item.mesId} #${item.mesId} ${item.number} #${item.number} ${item.charName} ${item.note} ${item.text}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const listEl = modal.querySelector('.yte-modal-list');
+  if (!listEl) return;
+
+  if (!filtered.length) {
+    listEl.innerHTML = `
+      <div class="yte-empty">
+        <i class="fa-regular fa-star"></i>
+        <p>${favData.totalCount === 0
+          ? '当前对话还没有标星收藏或添加备注的楼层'
+          : '没有符合当前筛选或关键词的收藏记录'}</p>
+        ${favData.totalCount === 0
+          ? '<p class="yte-empty-sub">点击任意楼层右下角页码（如 1/3）展开工具栏，点「★ 收藏」或「备注」后就会自动收录到这里。</p>'
+          : ''}
+      </div>
+    `;
+    return;
+  }
+
+  listEl.innerHTML = filtered.map(item => {
+    const itemKey = `${item.mesId}:${item.swipeId}`;
+    const isExpanded = favoritesModalState.expandedKeys.has(itemKey);
+    const { preview, charCount } = extractCleanPreview(item.text);
+    const message = chat[item.mesId];
+
+    const badges = [
+      `<span class="yte-fav-floor-chip">#${item.mesId} 楼</span>`,
+      `<span class="yte-card-num">第 #${item.number}/${item.total} 条</span>`,
+      item.isHiddenFloor ? `<span class="yte-badge yte-badge-hidden">已隐藏楼层</span>` : '',
+      item.isCanonical ? `<span class="yte-badge yte-badge-canonical">当前页</span>` : '',
+      item.starred ? `<span class="yte-badge yte-badge-star"><i class="fa-solid fa-star"></i></span>` : '',
+      item.isHiddenSwipe ? `<span class="yte-badge yte-badge-hidden">已隐藏条目</span>` : '',
+      `<span class="yte-card-chars">${charCount} 字</span>`,
+    ].filter(Boolean).join('');
+
+    const noteBanner = item.note
+      ? `<div class="yte-card-note yte-fav-note"><i class="fa-solid fa-tag"></i> <span>${esc(item.note)}</span></div>`
+      : '';
+
+    const bodyHtml = isExpanded
+      ? `<div class="yte-card-full mes_text">${formatSwipeTextToHtml(item.mesId, message, item.text, false)}</div>`
+      : `<p class="yte-card-excerpt">${esc(preview)}</p>`;
+
+    return `
+      <article class="yte-card ${item.isCanonical ? 'is-canonical' : ''} ${item.isHiddenFloor ? 'is-hidden-floor' : ''}" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}">
+        <header class="yte-card-head">
+          <div class="yte-card-badges">${badges}</div>
+          <div class="yte-card-tools">
+            <button type="button" class="yte-btn ${item.starred ? 'is-starred' : ''}" data-fav-action="toggle-star" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}" title="${item.starred ? '取消收藏' : '标星收藏'}">
+              <i class="fa-${item.starred ? 'solid' : 'regular'} fa-star"></i>
+            </button>
+            <button type="button" class="yte-btn" data-fav-action="copy-text" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}" title="复制全文">
+              <i class="fa-regular fa-copy"></i> 复制
+            </button>
+          </div>
+        </header>
+        ${noteBanner}
+        <div class="yte-card-body">${bodyHtml}</div>
+        <footer class="yte-card-foot">
+          <button type="button" class="yte-btn yte-btn-primary" data-fav-action="jump-to-fav" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}" title="直接滚动定位到第 #${item.mesId} 楼并显示第 #${item.number} 条">
+            <i class="fa-solid fa-location-arrow"></i> 跳转查看
+          </button>
+          <button type="button" class="yte-btn" data-fav-action="toggle-expand" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}">
+            <i class="fa-solid fa-chevron-${isExpanded ? 'up' : 'down'}"></i> ${isExpanded ? '收起' : '展开'}
+          </button>
+          <button type="button" class="yte-btn" data-fav-action="open-floor-overview" data-mesid="${item.mesId}" title="查看第 #${item.mesId} 楼全部 ${item.total} 条可能">
+            <i class="fa-solid fa-layer-group"></i> 本楼全部 (${item.total})
+          </button>
+        </footer>
+      </article>
+    `;
+  }).join('');
+}
+
+function onFavoritesModalInput(event) {
+  const search = event.target.closest('.yte-search-input');
+  if (!search) return;
+  favoritesModalState.query = search.value || '';
+  renderFavoritesOverviewModal({ rebuildShell: false });
+}
+
+function onFavoritesModalKeyDown(event) {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    closeFavoritesOverviewModal();
+  }
+}
+
+async function onFavoritesModalClick(event) {
+  if (event.target.id === FAVORITES_MODAL_ID) {
+    closeFavoritesOverviewModal();
+    return;
+  }
+  const btn = event.target.closest('[data-fav-action]');
+  if (!btn) return;
+  event.preventDefault();
+  event.stopPropagation();
+
+  const action = btn.dataset.favAction;
+  if (action === 'close') {
+    closeFavoritesOverviewModal();
+    return;
+  }
+  if (action === 'filter') {
+    favoritesModalState.filter = btn.dataset.filter || 'all';
+    renderFavoritesOverviewModal({ rebuildShell: false });
+    return;
+  }
+
+  const mesId = Number(btn.dataset.mesid);
+  const swipeId = Number(btn.dataset.swipeid);
+  const ctx = getCtx();
+  const message = ctx?.chat?.[mesId];
+  if (!message || !Number.isInteger(mesId)) return;
+
+  if (action === 'toggle-expand') {
+    const key = `${mesId}:${swipeId}`;
+    if (favoritesModalState.expandedKeys.has(key)) {
+      favoritesModalState.expandedKeys.delete(key);
+    } else {
+      favoritesModalState.expandedKeys.add(key);
+    }
+    renderFavoritesOverviewModal({ rebuildShell: false });
+    return;
+  }
+  if (action === 'toggle-star') {
+    const current = getSwipeMeta(message, swipeId);
+    setSwipeMeta(message, swipeId, { starred: !current.starred });
+    persistChatQuietly();
+    decorateMessageElement(mesId);
+    renderFavoritesOverviewModal({ rebuildShell: false });
+    return;
+  }
+  if (action === 'copy-text') {
+    const swipes = getMessageSwipes(message);
+    const ok = await copyTextWithFallback(swipes[swipeId] ?? '');
+    notify(ok ? `已复制第 #${mesId} 楼 · 第 #${swipeId + 1} 条正文` : '复制失败，请展开后手动选中复制', ok ? 'success' : 'warning');
+    return;
+  }
+  if (action === 'open-floor-overview') {
+    closeFavoritesOverviewModal();
+    openOverviewModal(mesId);
+    return;
+  }
+  if (action === 'jump-to-fav') {
+    closeFavoritesOverviewModal();
+    await jumpToFloorAndSwipe(mesId, swipeId);
   }
 }
 
@@ -1668,6 +2111,10 @@ async function onDocumentClickCapture(event) {
       openOverviewModal(mesId, { initialFilter: 'hidden' });
       return;
     }
+    if (action === 'open-favorites') {
+      openFavoritesOverviewModal();
+      return;
+    }
     if (action === 'open-settings') {
       openSettingsModal();
     }
@@ -1681,7 +2128,15 @@ async function onDocumentClickCapture(event) {
   const ctx = getCtx();
   const chat = ctx?.chat;
   const message = chat?.[mesId];
-  if (!message || isOpeningGreetingFloor(mesId) || message.is_user || message.is_system || !Number.isInteger(mesId)) return;
+
+  // 被动监听酒馆原生隐藏/取消隐藏按钮（绝不拦截事件），在酒馆完成 is_system 切换后立即补刷本楼 <页码>
+  if (target.closest('.mes_hide, .mes_unhide') && Number.isInteger(mesId) && mesId > 0) {
+    setTimeout(() => decorateMessageElement(mesId), 80);
+    setTimeout(() => decorateMessageElement(mesId), 260);
+    return;
+  }
+
+  if (!isEchoesEligibleMessage(mesId, message)) return;
 
   const isLatestMessage = mesId === chat.length - 1;
 
@@ -1734,6 +2189,19 @@ async function onDocumentClickCapture(event) {
 
     if (target.closest('.swipe_right')) {
       cancelPendingAutoRetry({ clearBanner: true });
+      if (message.is_system && summary.total <= 1) {
+        // 已隐藏的末楼只有 1 条时，酒馆原生 overswipe 为 LOOP 不会生成新条；展开工具栏方便用户主动点「重 roll」
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        const state = ensureFloorState(mesId, message);
+        state.expanded = true;
+        decorateMessageElement(mesId);
+        const rerollBtn = mesEl.querySelector('[data-action="reroll-floor"]');
+        rerollBtn?.classList.add('yte-pulse-highlight');
+        setTimeout(() => rerollBtn?.classList.remove('yte-pulse-highlight'), 1200);
+        return;
+      }
       if (settings.skipHiddenOnNativeSwipe && summary.hiddenCount > 0 && currentSwipeId < summary.total - 1) {
         const nextVisible = findDirectionalVisibleSwipeId(message, currentSwipeId, 1);
         if (nextVisible === -1) {
@@ -1858,6 +2326,9 @@ function renderSettingsModal() {
       const action = actBtn.dataset.settingsAction;
       if (action === 'close') {
         closeSettingsModal();
+      } else if (action === 'open-favorites') {
+        closeSettingsModal();
+        openFavoritesOverviewModal();
       } else if (action === 'reset') {
         updateSettings(null);
         notify('已恢复重Roll助手默认设置', 'info');
@@ -1899,6 +2370,9 @@ function renderSettingsModal() {
       <header class="yte-modal-head">
         <h3><i class="fa-solid fa-sliders"></i> 砚台 · 重Roll助手设置 <small class="yte-ver-tag">v${ECHOES_VERSION}</small></h3>
         <div class="yte-modal-head-actions">
+          <button type="button" class="yte-btn" data-settings-action="open-favorites" title="查看当前聊天全部收藏/备注楼层">
+            <i class="fa-solid fa-star"></i> 收藏总览
+          </button>
           <button type="button" class="yte-btn" data-settings-action="reset" title="恢复全部设置到默认值">恢复默认</button>
           <button type="button" class="yte-modal-close" data-settings-action="close" title="关闭"><i class="fa-solid fa-xmark"></i></button>
         </div>
@@ -2043,6 +2517,10 @@ function mountSettingsPanel() {
       <div class="inline-drawer-content">
         <p class="yte-settings-desc">平时 100% 原生无痕（仅显示 <code>&lt; 2/3 &gt;</code>）；点击页码或箭头回看时浮现收藏、备注、隐藏、重 roll 与分支工具栏。</p>
         <div class="yte-drawer-actions">
+          <button type="button" class="menu_button menu_button_icon" data-yte-open-favorites="1">
+            <i class="fa-solid fa-star"></i>
+            <span>打开当前聊天「收藏总览」（一键跳楼）</span>
+          </button>
           <button type="button" class="menu_button menu_button_icon" data-yte-open-settings="1">
             <i class="fa-solid fa-sliders"></i>
             <span>打开重Roll助手设置页（含空回/截断自动重 Roll）</span>
@@ -2077,6 +2555,10 @@ function mountSettingsPanel() {
   `;
 
   wrapper.addEventListener('click', event => {
+    if (event.target.closest('[data-yte-open-favorites="1"]')) {
+      openFavoritesOverviewModal();
+      return;
+    }
     if (event.target.closest('[data-yte-open-settings="1"]')) {
       openSettingsModal();
     }
@@ -2090,6 +2572,32 @@ function mountSettingsPanel() {
   });
 
   container.appendChild(wrapper);
+}
+
+function syncWandFavoritesButton() {
+  const menu = document.getElementById('extensionsMenu');
+  const settings = getSettings();
+  let btn = document.getElementById(WAND_FAV_BTN_ID);
+  if (!menu) return;
+  if (!btn) {
+    btn = document.createElement('div');
+    btn.id = WAND_FAV_BTN_ID;
+    btn.className = 'list-group-item flex-container flexGap5 interactable';
+    btn.tabIndex = 0;
+    btn.title = '一键查看当前聊天里所有重Roll收藏与备注，点击直接跳转楼层';
+    btn.innerHTML = '<i class="fa-solid fa-star fa-fw extensionsMenuExtensionButton"></i><span>重Roll 收藏总览</span>';
+    btn.addEventListener('click', () => {
+      openFavoritesOverviewModal();
+    });
+    btn.addEventListener('keydown', evt => {
+      if (evt.key === 'Enter' || evt.key === ' ') {
+        evt.preventDefault();
+        openFavoritesOverviewModal();
+      }
+    });
+    menu.appendChild(btn);
+  }
+  btn.style.display = settings.enabled ? '' : 'none';
 }
 
 // ============================================================================
@@ -2115,7 +2623,14 @@ function registerControlModule() {
     getSettings: () => ({ ...getSettings() }),
     updateSettings: patch => updateSettings(patch, { notifyExternal: false }),
     openSettings: () => openSettingsModal(),
+    openFavorites: () => openFavoritesOverviewModal(),
   });
+  globalThis.__yantaiEchoes = {
+    version: ECHOES_VERSION,
+    openFavoritesModal: openFavoritesOverviewModal,
+    openSettingsModal,
+    openOverviewModal,
+  };
   globalThis.dispatchEvent?.(new CustomEvent('yantai:control:updated'));
 }
 
@@ -2135,6 +2650,7 @@ function bindEvents() {
     requestAnimationFrame(() => {
       decorateAllMessages();
       if (modalState.open) renderOverviewModal();
+      if (favoritesModalState.open) renderFavoritesOverviewModal();
     });
   };
   const scheduleFollowUpRefresh = () => {
@@ -2160,6 +2676,7 @@ function bindEvents() {
       if (retryEvalTimer) { clearTimeout(retryEvalTimer); retryEvalTimer = 0; }
       resetAutoRetryCounters();
       closeOverviewModal();
+      closeFavoritesOverviewModal();
       refreshAll();
     });
   }
@@ -2354,6 +2871,7 @@ function init() {
       restoreAllPreviews();
     }
     syncExtensionDrawerSettingsUi();
+    syncWandFavoritesButton();
     if (document.getElementById(SETTINGS_MODAL_ID)?.open) {
       renderSettingsModal();
     }
@@ -2361,11 +2879,15 @@ function init() {
     if (modalState.open) {
       renderOverviewModal();
     }
+    if (favoritesModalState.open) {
+      renderFavoritesOverviewModal();
+    }
   });
   registerControlModule();
 
   const tryBoot = () => {
     mountSettingsPanel();
+    syncWandFavoritesButton();
     if (bindEvents()) {
       decorateAllMessages();
       return true;

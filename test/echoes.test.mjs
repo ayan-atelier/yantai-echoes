@@ -2,12 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_SETTINGS,
+  collectChatFavorites,
   detectAutoRetryReason,
   extractCleanPreview,
   findAdjacentVisibleSwipeId,
   findDirectionalVisibleSwipeId,
   getSwipeMeta,
   hashSwipeText,
+  isEchoesEligibleMessage,
   mergeRescuedSwipesOnRegenerate,
   normalizeSettings,
   setSwipeMeta,
@@ -185,5 +187,101 @@ test('v1.1.0 detectAutoRetryReason accurately catches empty, too-short, unclosed
   // 6) extractCleanPreview strips Chinese audit/thinking wrappers
   const cnPreview = extractCleanPreview('<多重审核>审校细节</多重审核>\n他推开窗，听见檐下风铃轻响。');
   assert.equal(cnPreview.preview, '他推开窗，听见檐下风铃轻响。');
+});
+
+test('v1.1.1 isEchoesEligibleMessage allows hidden AI story floors while filtering greetings, user turns & system banners', () => {
+  // Normal AI floor -> eligible
+  assert.equal(isEchoesEligibleMessage(2, { name: '裴度', is_user: false, is_system: false, mes: '正文' }), true);
+
+  // Hidden AI side-story floor (toggled via /hide or eye button) -> eligible!
+  assert.equal(
+    isEchoesEligibleMessage(3, {
+      name: '裴度',
+      is_user: false,
+      is_system: true,
+      mes: '小剧场版本1',
+      swipes: ['小剧场版本1', '小剧场版本2'],
+    }),
+    true,
+  );
+  assert.equal(
+    isEchoesEligibleMessage(4, {
+      name: '裴度',
+      is_user: false,
+      is_system: true,
+      mes: '单条隐藏小剧场',
+    }),
+    true,
+  );
+
+  // Floor #0 greeting -> rejected
+  assert.equal(isEchoesEligibleMessage(0, { name: '裴度', is_user: false, is_system: false, mes: '开场白' }), false);
+  // User floor -> rejected
+  assert.equal(isEchoesEligibleMessage(1, { name: '清砚', is_user: true, is_system: false, mes: '玩家回复' }), false);
+  assert.equal(isEchoesEligibleMessage(1, { name: '清砚', is_user: true, is_system: true, mes: '隐藏的玩家回复' }), false);
+  // Small system notices & built-in SillyTavern banners -> rejected
+  assert.equal(isEchoesEligibleMessage(2, { name: 'System', is_user: false, is_system: true, extra: { isSmallSys: true }, mes: '提示' }), false);
+  assert.equal(isEchoesEligibleMessage(2, { name: 'SillyTavern System', is_user: false, is_system: true, extra: { swipeable: false }, mes: 'Help' }), false);
+  assert.equal(isEchoesEligibleMessage(2, { name: 'SillyTavern System', is_user: false, is_system: true, extra: { uses_system_ui: true }, mes: 'Welcome' }), false);
+  assert.equal(isEchoesEligibleMessage(2, { name: 'SillyTavern System', is_user: false, is_system: true, extra: { type: 'comment' }, mes: 'Comment' }), false);
+  assert.equal(isEchoesEligibleMessage(2, { name: 'SillyTavern System', is_user: false, is_system: true, mes: 'Safety fallback' }), false);
+});
+
+test('v1.1.1 collectChatFavorites aggregates starred & noted swipes across normal and hidden AI floors', () => {
+  const floor2 = {
+    name: '裴度',
+    is_user: false,
+    is_system: false,
+    mes: '主线第二版',
+    swipe_id: 1,
+    swipes: ['主线第一版', '主线第二版', '主线第三版'],
+    swipe_info: [{}, {}, {}],
+  };
+  setSwipeMeta(floor2, 0, { starred: true, note: '心动瞬间' });
+  setSwipeMeta(floor2, 2, { note: '纯备注备选' });
+
+  const floor4Hidden = {
+    name: '裴度',
+    is_user: false,
+    is_system: true,
+    mes: '隐藏小剧场B',
+    swipe_id: 1,
+    swipes: ['隐藏小剧场A', '隐藏小剧场B'],
+    swipe_info: [{}, {}],
+  };
+  setSwipeMeta(floor4Hidden, 1, { starred: true, note: '雨夜番外' });
+
+  const chat = [
+    { name: '裴度', is_user: false, is_system: false, mes: '开场白' }, // #0 ignored
+    { name: '清砚', is_user: true, is_system: false, mes: '你好' }, // #1 user ignored
+    floor2, // #2 normal AI
+    { name: 'SillyTavern System', is_user: false, is_system: true, extra: { swipeable: false }, mes: 'Banner' }, // #3 banner ignored
+    floor4Hidden, // #4 hidden AI side-story
+  ];
+
+  const favs = collectChatFavorites(chat);
+  assert.equal(favs.totalCount, 3);
+  assert.equal(favs.floorCount, 2);
+  assert.equal(favs.starredCount, 2);
+  assert.equal(favs.notedCount, 3);
+  assert.equal(favs.hiddenFloorCount, 1);
+
+  assert.deepEqual(
+    favs.items.map(it => ({
+      mesId: it.mesId,
+      swipeId: it.swipeId,
+      number: it.number,
+      total: it.total,
+      isCanonical: it.isCanonical,
+      isHiddenFloor: it.isHiddenFloor,
+      starred: it.starred,
+      note: it.note,
+    })),
+    [
+      { mesId: 2, swipeId: 0, number: 1, total: 3, isCanonical: false, isHiddenFloor: false, starred: true, note: '心动瞬间' },
+      { mesId: 2, swipeId: 2, number: 3, total: 3, isCanonical: false, isHiddenFloor: false, starred: false, note: '纯备注备选' },
+      { mesId: 4, swipeId: 1, number: 2, total: 2, isCanonical: true, isHiddenFloor: true, starred: true, note: '雨夜番外' },
+    ],
+  );
 });
 

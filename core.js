@@ -120,6 +120,111 @@ export function extractCleanPreview(rawText) {
 }
 
 /**
+ * System banner types injected by SillyTavern itself (never real AI story replies).
+ */
+const NON_STORY_SYSTEM_TYPES = new Set([
+  'help',
+  'welcome',
+  'empty',
+  'generic',
+  'comment',
+  'slash_commands',
+  'formatting',
+  'hotkeys',
+  'macros',
+  'welcome_prompt',
+  'assistant_note',
+]);
+
+/**
+ * Determine whether a message floor is eligible for 重Roll助手 `<页码>` switcher,
+ * inline dock, overview modal, and chat-wide favorites scanning.
+ *
+ * Allows hidden AI story floors (`message.is_system === true` toggled via `/hide`
+ * or the hide-eye button) so users can freely flip through hidden side-story rolls,
+ * while still excluding floor #0 greetings, user messages, small system notices,
+ * and SillyTavern's built-in non-swipeable system banners.
+ *
+ * @param {number} mesId
+ * @param {object} message
+ * @returns {boolean}
+ */
+export function isEchoesEligibleMessage(mesId, message) {
+  if (!Number.isInteger(Number(mesId)) || Number(mesId) <= 0) return false;
+  if (!message || typeof message !== 'object') return false;
+  if (message.is_user) return false;
+  if (message.extra?.isSmallSys) return false;
+  if (message.extra?.swipeable === false) return false;
+  if (message.extra?.uses_system_ui) return false;
+  const sysType = String(message.extra?.type || '').toLowerCase();
+  if (sysType && NON_STORY_SYSTEM_TYPES.has(sysType)) return false;
+  if (message.is_system) {
+    const name = String(message.name || '').trim();
+    const swipes = getMessageSwipes(message);
+    if (name === 'SillyTavern System' && swipes.length <= 1) return false;
+  }
+  return true;
+}
+
+/**
+ * Collect every starred or noted swipe across all eligible floors in the current chat
+ * (including hidden AI story floors), ordered cleanly by floor & swipe index.
+ * @param {Array<object>} chat
+ */
+export function collectChatFavorites(chat) {
+  const items = [];
+  let starredCount = 0;
+  let notedCount = 0;
+  let hiddenFloorCount = 0;
+  const floorSet = new Set();
+
+  if (!Array.isArray(chat)) {
+    return { totalCount: 0, floorCount: 0, starredCount: 0, notedCount: 0, hiddenFloorCount: 0, items };
+  }
+
+  for (let mesId = 1; mesId < chat.length; mesId++) {
+    const message = chat[mesId];
+    if (!isEchoesEligibleMessage(mesId, message)) continue;
+    const summary = summarizeMessageEchoes(message);
+    if (summary.total === 0) continue;
+
+    for (const item of summary.items) {
+      if (!item.meta.starred && !item.meta.note) continue;
+      if (item.meta.starred) starredCount++;
+      if (item.meta.note) notedCount++;
+      const isHiddenFloor = Boolean(message.is_system);
+      if (isHiddenFloor) hiddenFloorCount++;
+      floorSet.add(mesId);
+
+      items.push({
+        mesId,
+        swipeId: item.index,
+        number: item.number,
+        total: summary.total,
+        isCanonical: item.isCanonical,
+        isHiddenFloor,
+        isHiddenSwipe: Boolean(item.meta.hidden),
+        starred: Boolean(item.meta.starred),
+        note: item.meta.note,
+        updatedAt: item.meta.updatedAt || 0,
+        text: item.text,
+        charName: String(message.name || ''),
+        sendDate: item.sendDate || String(message.send_date || ''),
+      });
+    }
+  }
+
+  return {
+    totalCount: items.length,
+    floorCount: floorSet.size,
+    starredCount,
+    notedCount,
+    hiddenFloorCount,
+    items,
+  };
+}
+
+/**
  * Ensure a message has valid swipe structures for reading.
  * @param {object} message
  * @returns {string[]}

@@ -28,6 +28,23 @@ body.swipeAllMessages #chat .mes[data-yte-historical="true"][data-yte-can-left="
   cursor: pointer;
 }
 
+/* 兼容已隐藏的末楼（is_system=true 且为最后一层）：即使只有 1 条也保留页码与右箭头，点击即可展开工具栏 */
+body.yte-enabled:not(.hideAllSwipeButtons):not([data-swiping="true"]) #chat .mes.last_mes[data-yte-hidden-latest="true"] :is(.swipes-counter, .swipe_right),
+body.yte-enabled:not(.hideAllSwipeButtons):not([data-swiping="true"]) #chat .mes.last_mes[data-yte-hidden-latest="true"][data-yte-can-left="true"] .swipe_left {
+  display: flex !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+  interactivity: auto !important;
+  pointer-events: auto !important;
+  cursor: pointer;
+}
+
+body.yte-enabled:not(.hideAllSwipeButtons):not([data-swiping="true"]) #chat .mes.last_mes[data-yte-hidden-latest="true"]:not([data-yte-can-left="true"]) .swipe_left {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
 /* 兼容 TT 酒馆 / 旧版酒馆与自定义美化：当最新楼层已有 2 条及以上差分时，确保左翻页箭头 `<` 正常显示 */
 body.yte-enabled:not(.hideAllSwipeButtons):not([data-swiping="true"]) #chat .mes.last_mes[data-yte-multi="true"] .swipe_left {
   display: flex !important;
@@ -132,6 +149,37 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
   font-size: 11px;
 }
 
+#chat .yte-floor-hidden-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px dashed var(--yte-border);
+  background: color-mix(in srgb, var(--yte-panel) 80%, transparent);
+  color: var(--yte-muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+@keyframes yteJumpFlash {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--yte-accent) 0%, transparent);
+  }
+  20% {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--yte-accent) 72%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--yte-accent) 0%, transparent);
+  }
+}
+
+#chat .mes.yte-jump-flash {
+  animation: yteJumpFlash 1.5s ease-out;
+  border-radius: 10px;
+}
+
 #chat .yte-note-tag {
   display: inline-flex;
   align-items: center;
@@ -199,7 +247,7 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
 /* ============================================================================
    3. 通用按钮与备注输入框样式（工具栏 + 全部列表弹窗共用）
    ============================================================================ */
-:is(#chat .yte-dock, #yte-overview-modal) .yte-btn {
+:is(#chat .yte-dock, #yte-overview-modal, #yte-favorites-modal) .yte-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -218,30 +266,30 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
   transition: all 0.15s ease;
 }
 
-:is(#chat .yte-dock, #yte-overview-modal) .yte-btn:hover:not(:disabled) {
+:is(#chat .yte-dock, #yte-overview-modal, #yte-favorites-modal) .yte-btn:hover:not(:disabled) {
   border-color: var(--yte-accent);
   background: color-mix(in srgb, var(--yte-accent) 14%, transparent);
 }
 
-:is(#chat .yte-dock, #yte-overview-modal) .yte-btn:disabled {
+:is(#chat .yte-dock, #yte-overview-modal, #yte-favorites-modal) .yte-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
 
-:is(#chat .yte-dock, #yte-overview-modal) .yte-btn.is-starred {
+:is(#chat .yte-dock, #yte-overview-modal, #yte-favorites-modal) .yte-btn.is-starred {
   color: var(--yte-star);
   border-color: color-mix(in srgb, var(--yte-star) 55%, var(--yte-border));
   background: color-mix(in srgb, var(--yte-star) 12%, transparent);
 }
 
-:is(#chat .yte-dock, #yte-overview-modal) .yte-btn-primary {
+:is(#chat .yte-dock, #yte-overview-modal, #yte-favorites-modal) .yte-btn-primary {
   border-color: color-mix(in srgb, var(--yte-accent) 65%, var(--yte-border));
   background: color-mix(in srgb, var(--yte-accent) 16%, transparent);
   color: var(--yte-text);
   font-weight: 500;
 }
 
-:is(#chat .yte-dock, #yte-overview-modal) .yte-note-inline {
+:is(#chat .yte-dock, #yte-overview-modal, #yte-favorites-modal) .yte-note-inline {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -254,7 +302,7 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
 
 #chat .yte-dock .yte-note-input,
 #yte-overview-modal .yte-modal-note-input,
-#yte-overview-modal .yte-search-input {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-search-input {
   flex: 1 1 auto;
   min-width: 0;
   height: 28px !important;
@@ -267,7 +315,7 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
   font-size: 12px;
 }
 
-#yte-overview-modal.yte-modal-dialog {
+:is(#yte-overview-modal, #yte-favorites-modal).yte-modal-dialog {
   box-sizing: border-box;
   position: fixed;
   inset: 0;
@@ -287,17 +335,17 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
   text-align: left;
 }
 
-#yte-overview-modal.yte-modal-dialog[open] {
+:is(#yte-overview-modal, #yte-favorites-modal).yte-modal-dialog[open] {
   display: flex;
   flex-direction: column;
 }
 
-#yte-overview-modal.yte-modal-dialog::backdrop {
+:is(#yte-overview-modal, #yte-favorites-modal).yte-modal-dialog::backdrop {
   background: rgba(0, 0, 0, 0.58);
   backdrop-filter: blur(2px);
 }
 
-#yte-overview-modal .yte-modal {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-modal {
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -307,7 +355,7 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
   overflow: hidden;
 }
 
-#yte-overview-modal .yte-modal-head {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-modal-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -317,7 +365,7 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
   flex: none;
 }
 
-#yte-overview-modal .yte-modal-head h3 {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-modal-head h3 {
   margin: 0;
   font-size: 15px;
   font-weight: 600;
@@ -330,18 +378,28 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
   text-overflow: ellipsis;
 }
 
-#yte-overview-modal .yte-modal-head h3 i {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-modal-head h3 i {
   color: var(--yte-accent);
 }
 
-#yte-overview-modal .yte-modal-head-actions {
+#yte-favorites-modal .yte-modal-head h3 i {
+  color: var(--yte-star);
+}
+
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-ver-tag {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--yte-muted);
+}
+
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-modal-head-actions {
   display: flex;
   align-items: center;
   gap: 6px;
   flex: none;
 }
 
-#yte-overview-modal .yte-modal-close {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-modal-close {
   width: 28px !important;
   height: 28px !important;
   min-height: 28px !important;
@@ -355,12 +413,12 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
   place-items: center;
 }
 
-#yte-overview-modal .yte-modal-close:hover {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-modal-close:hover {
   color: var(--yte-text);
   border-color: var(--yte-accent);
 }
 
-#yte-overview-modal .yte-modal-toolbar {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-modal-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -372,14 +430,14 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
   flex: none;
 }
 
-#yte-overview-modal .yte-filter-tabs {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-filter-tabs {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
 }
 
-#yte-overview-modal .yte-filter-tab {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-filter-tab {
   height: 26px !important;
   min-height: 26px !important;
   padding: 0 10px !important;
@@ -391,19 +449,19 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
   cursor: pointer;
 }
 
-#yte-overview-modal .yte-filter-tab.is-active {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-filter-tab.is-active {
   color: var(--yte-text);
   border-color: var(--yte-accent);
   background: color-mix(in srgb, var(--yte-accent) 16%, transparent);
   font-weight: 600;
 }
 
-#yte-overview-modal .yte-search-input {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-search-input {
   flex: 1 1 180px;
   max-width: 280px;
 }
 
-#yte-overview-modal .yte-modal-list {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-modal-list {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
@@ -414,7 +472,7 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
   gap: 10px;
 }
 
-#yte-overview-modal .yte-card {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-card {
   border: 1px solid var(--yte-border);
   border-radius: 10px;
   padding: 10px 12px;
@@ -424,15 +482,15 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
   gap: 8px;
 }
 
-#yte-overview-modal .yte-card.is-canonical {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-card.is-canonical {
   border-color: color-mix(in srgb, var(--yte-accent) 70%, var(--yte-border));
 }
 
-#yte-overview-modal .yte-card.is-hidden {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-card.is-hidden {
   opacity: 0.72;
 }
 
-#yte-overview-modal .yte-card-head {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-card-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -440,22 +498,35 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
   gap: 8px;
 }
 
-#yte-overview-modal .yte-card-badges,
-#yte-overview-modal .yte-card-tools,
-#yte-overview-modal .yte-card-foot {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-card-badges,
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-card-tools,
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-card-foot {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
 }
 
-#yte-overview-modal .yte-card-num {
+#yte-favorites-modal .yte-fav-floor-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--yte-accent) 18%, transparent);
+  border: 1px solid color-mix(in srgb, var(--yte-accent) 50%, var(--yte-border));
+  color: var(--yte-text);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-card-num {
   font-weight: 700;
   font-size: 13px;
   color: var(--yte-text);
 }
 
-#yte-overview-modal .yte-badge {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-badge {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -465,32 +536,32 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
   border: 1px solid var(--yte-border);
 }
 
-#yte-overview-modal .yte-badge-canonical {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-badge-canonical {
   color: var(--yte-accent);
   border-color: color-mix(in srgb, var(--yte-accent) 60%, var(--yte-border));
   background: color-mix(in srgb, var(--yte-accent) 12%, transparent);
 }
 
-#yte-overview-modal .yte-badge-preview {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-badge-preview {
   color: var(--yte-text);
   background: color-mix(in srgb, var(--yte-panel) 90%, transparent);
 }
 
-#yte-overview-modal .yte-badge-star {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-badge-star {
   color: var(--yte-star);
   border-color: color-mix(in srgb, var(--yte-star) 50%, var(--yte-border));
 }
 
-#yte-overview-modal .yte-badge-hidden {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-badge-hidden {
   color: var(--yte-muted);
 }
 
-#yte-overview-modal .yte-card-chars {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-card-chars {
   color: var(--yte-muted);
   font-size: 11px;
 }
 
-#yte-overview-modal .yte-card-note {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-card-note {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -504,11 +575,15 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
   cursor: pointer;
 }
 
-#yte-overview-modal .yte-card-note i {
+#yte-favorites-modal .yte-fav-note {
+  cursor: default;
+}
+
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-card-note i {
   color: var(--yte-accent);
 }
 
-#yte-overview-modal .yte-card-excerpt {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-card-excerpt {
   margin: 0;
   color: var(--yte-text);
   font-size: 13px;
@@ -519,7 +594,7 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
   overflow: hidden;
 }
 
-#yte-overview-modal .yte-card-full {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-card-full {
   max-height: 360px;
   overflow-y: auto;
   padding: 10px 12px;
@@ -530,7 +605,7 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
   line-height: 1.7;
 }
 
-#yte-overview-modal .yte-confirm-strip {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-confirm-strip {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -543,22 +618,30 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
   font-size: 12px;
 }
 
-#yte-overview-modal .yte-confirm-btns {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-confirm-btns {
   display: inline-flex;
   align-items: center;
   gap: 6px;
 }
 
-#yte-overview-modal .yte-empty {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-empty {
   padding: 36px 16px;
   text-align: center;
   color: var(--yte-muted);
 }
 
-#yte-overview-modal .yte-empty i {
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-empty i {
   font-size: 26px;
   color: var(--yte-accent);
   margin-bottom: 8px;
+}
+
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-empty-sub {
+  margin: 6px auto 0;
+  max-width: 380px;
+  font-size: 12px;
+  line-height: 1.55;
+  opacity: 0.85;
 }
 
 .yte-settings-desc {
@@ -569,6 +652,9 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
 }
 
 .yte-drawer-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   margin: 6px 0 10px;
 }
 
@@ -874,16 +960,19 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
 
 @media (max-width: 680px) {
   #yte-overview-modal.yte-modal-dialog,
+  #yte-favorites-modal.yte-modal-dialog,
   #yte-settings-modal.yte-modal-dialog {
     width: calc(100vw - 12px);
     max-width: calc(100vw - 12px);
     max-height: calc(100dvh - 16px);
   }
   #yte-overview-modal .yte-modal,
+  #yte-favorites-modal .yte-modal,
   #yte-settings-modal .yte-modal {
     max-height: calc(100dvh - 18px);
   }
-  #yte-overview-modal .yte-search-input {
+  #yte-overview-modal .yte-search-input,
+  #yte-favorites-modal .yte-search-input {
     max-width: none;
     width: 100%;
   }
