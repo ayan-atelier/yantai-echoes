@@ -4,15 +4,21 @@ import {
   DEFAULT_SETTINGS,
   collectChatFavorites,
   detectAutoRetryReason,
+  estimateSwipeBytes,
   extractCleanPreview,
   findAdjacentVisibleSwipeId,
   findDirectionalVisibleSwipeId,
+  formatByteSize,
+  getMessagePurgeableHiddenSwipes,
   getSwipeMeta,
   hashSwipeText,
   isEchoesEligibleMessage,
   mergeRescuedSwipesOnRegenerate,
   normalizeSettings,
+  permanentlyDeleteSwipes,
+  purgeChatHiddenSwipes,
   setSwipeMeta,
+  summarizeChatHiddenSwipes,
   summarizeMessageEchoes,
 } from '../core.js';
 
@@ -283,5 +289,144 @@ test('v1.1.1 collectChatFavorites aggregates starred & noted swipes across norma
       { mesId: 4, swipeId: 1, number: 2, total: 2, isCanonical: true, isHiddenFloor: true, starred: true, note: '雨夜番外' },
     ],
   );
+});
+
+test('v1.2.0 permanentlyDeleteSwipes protects canonical & last swipe, shifts swipe_id cleanly, and preserves surviving metadata', () => {
+  const msg = {
+    name: '裴度',
+    is_user: false,
+    is_system: false,
+    mes: '第三条主线正文',
+    swipe_id: 2,
+    swipes: ['废稿一（隐藏）', '废稿二（带思维链）', '第三条主线正文', '第四条神仙收藏'],
+    swipe_info: [
+      { extra: { reasoning: '旧思考1' } },
+      { extra: { reasoning: '很长的无用思维链'.repeat(60) } },
+      { extra: { reasoning: '主线思考' } },
+      { extra: { reasoning: '收藏思考' } },
+    ],
+  };
+  setSwipeMeta(msg, 0, { hidden: true });
+  setSwipeMeta(msg, 1, { hidden: true });
+  setSwipeMeta(msg, 3, { starred: true, note: '神仙分支' });
+
+  // Protect active canonical swipe (#3 -> idx 2)
+  const blockedCanonical = permanentlyDeleteSwipes(msg, [2]);
+  assert.equal(blockedCanonical.ok, false);
+  assert.equal(blockedCanonical.reason, 'canonical_protected');
+  assert.equal(msg.swipes.length, 4);
+
+  // Delete hidden #1 and #2 (indices 0, 1) before canonical idx 2
+  const expectedBytes = estimateSwipeBytes(msg, 0) + estimateSwipeBytes(msg, 1);
+  assert.ok(expectedBytes > 1024);
+  assert.match(formatByteSize(expectedBytes), /KB$/);
+
+  const res = permanentlyDeleteSwipes(msg, [0, 1]);
+  assert.equal(res.ok, true);
+  assert.equal(res.deletedCount, 2);
+  assert.equal(res.reclaimBytes, expectedBytes);
+  assert.equal(res.newCanonicalSwipeId, 0);
+  assert.equal(msg.swipe_id, 0);
+  assert.equal(msg.mes, '第三条主线正文');
+  assert.deepEqual(msg.swipes, ['第三条主线正文', '第四条神仙收藏']);
+  assert.equal(msg.swipe_info.length, 2);
+  assert.equal(msg.swipe_info[0].extra.reasoning, '主线思考');
+
+  // Surviving starred swipe shifted from index 3 -> index 1 with star & note 100% intact
+  const survivingMeta = getSwipeMeta(msg, 1);
+  assert.equal(survivingMeta.starred, true);
+  assert.equal(survivingMeta.note, '神仙分支');
+
+  // Deleted hashes cleaned from echoes map, surviving hash retained
+  assert.equal(msg.extra.yantai_echoes_map[hashSwipeText('废稿一（隐藏）')], undefined);
+  assert.equal(msg.extra.yantai_echoes_map[hashSwipeText('废稿二（带思维链）')], undefined);
+  assert.ok(msg.extra.yantai_echoes_map[hashSwipeText('第四条神仙收藏')]);
+
+  // Delete #2 (idx 1) leaving only 1 swipe -> next delete must refuse cannot_delete_last
+  const delOneMore = permanentlyDeleteSwipes(msg, [1]);
+  assert.equal(delOneMore.ok, true);
+  assert.equal(msg.swipes.length, 1);
+
+  const delLast = permanentlyDeleteSwipes(msg, [0], { allowCanonical: true });
+  assert.equal(delLast.ok, false);
+  assert.equal(delLast.reason, 'cannot_delete_last');
+});
+
+test('v1.2.0 getMessagePurgeableHiddenSwipes & purgeChatHiddenSwipes clean chat-wide trash while protecting canonical and starred/noted items', () => {
+  const floor0Greeting = {
+    name: '裴度',
+    is_user: false,
+    is_system: false,
+    mes: '开场白1',
+    swipe_id: 0,
+    swipes: ['开场白1', '开场白2'],
+    swipe_info: [{}, {}],
+  };
+  setSwipeMeta(floor0Greeting, 1, { hidden: true }); // Greeting floor #0 must NEVER be purged
+
+  const floor2 = {
+    name: '裴度',
+    is_user: false,
+    is_system: false,
+    mes: '二楼当前页（虽隐藏仍应保护）',
+    swipe_id: 0,
+    swipes: ['二楼当前页（虽隐藏仍应保护）', '二楼普通废稿', '二楼带星隐藏稿', '二楼带备注隐藏稿'],
+    swipe_info: [{}, { extra: { reasoning: '废稿思考' } }, {}, {}],
+  };
+  setSwipeMeta(floor2, 0, { hidden: true });
+  setSwipeMeta(floor2, 1, { hidden: true });
+  setSwipeMeta(floor2, 2, { hidden: true, starred: true });
+  setSwipeMeta(floor2, 3, { hidden: true, note: '留着参考' });
+
+  const floor4 = {
+    name: '裴度',
+    is_user: false,
+    is_system: false,
+    mes: '四楼正文',
+    swipe_id: 2,
+    swipes: ['四楼废稿A', '四楼废稿B', '四楼正文'],
+    swipe_info: [{}, {}, {}],
+  };
+  setSwipeMeta(floor4, 0, { hidden: true });
+  setSwipeMeta(floor4, 1, { hidden: true });
+
+  const plan2 = getMessagePurgeableHiddenSwipes(floor2);
+  assert.deepEqual(plan2.purgeableIndices, [1], '二楼只应清理普通隐藏废稿，跳过当前页、星标与备注');
+  assert.equal(plan2.skippedCanonicalCount, 1);
+  assert.equal(plan2.skippedStarredCount, 2);
+
+  const chat = [
+    floor0Greeting,
+    { name: '清砚', is_user: true, is_system: false, mes: '玩家发言' },
+    floor2,
+    { name: '清砚', is_user: true, is_system: false, mes: '玩家发言2' },
+    floor4,
+  ];
+
+  const beforeStats = summarizeChatHiddenSwipes(chat);
+  assert.equal(beforeStats.floorCount, 2);
+  assert.equal(beforeStats.purgeableCount, 3);
+  assert.equal(beforeStats.skippedProtectedCount, 3);
+  assert.ok(beforeStats.reclaimBytes > 0);
+
+  const purgeRes = purgeChatHiddenSwipes(chat);
+  assert.equal(purgeRes.floorCount, 2);
+  assert.equal(purgeRes.deletedCount, 3);
+  assert.deepEqual(purgeRes.affectedMesIds, [2, 4]);
+
+  // Floor #0 greeting untouched
+  assert.equal(floor0Greeting.swipes.length, 2);
+  // Floor #2 kept canonical + starred + noted
+  assert.deepEqual(floor2.swipes, ['二楼当前页（虽隐藏仍应保护）', '二楼带星隐藏稿', '二楼带备注隐藏稿']);
+  assert.equal(floor2.swipe_id, 0);
+  // Floor #4 removed 2 trash swipes and shifted canonical swipe_id from 2 -> 0
+  assert.deepEqual(floor4.swipes, ['四楼正文']);
+  assert.equal(floor4.swipe_id, 0);
+  assert.equal(floor4.mes, '四楼正文');
+
+  // Re-scanning after purge reports 0 purgeable
+  const afterStats = summarizeChatHiddenSwipes(chat);
+  assert.equal(afterStats.purgeableCount, 0);
+  assert.equal(afterStats.skippedProtectedCount, 3);
 });
 

@@ -2,20 +2,26 @@ import {
   DEFAULT_SETTINGS,
   collectChatFavorites,
   detectAutoRetryReason,
+  estimateSwipeBytes,
   extractCleanPreview,
   findAdjacentVisibleSwipeId,
   findDirectionalVisibleSwipeId,
+  formatByteSize,
+  getMessagePurgeableHiddenSwipes,
   getMessageSwipes,
   getSwipeMeta,
   isEchoesEligibleMessage,
   mergeRescuedSwipesOnRegenerate,
   normalizeSettings,
+  permanentlyDeleteSwipes,
+  purgeChatHiddenSwipes,
   setSwipeMeta,
+  summarizeChatHiddenSwipes,
   summarizeMessageEchoes,
-} from './core.js?v=1.1.1';
+} from './core.js?v=1.2.0';
 
 const EXTENSION_KEY = 'yantai_echoes';
-const ECHOES_VERSION = '1.1.1';
+const ECHOES_VERSION = '1.2.0';
 const CONTROL_KEY = Symbol.for('yantai.control.registry.v1');
 const MODAL_ID = 'yte-overview-modal';
 const FAVORITES_MODAL_ID = 'yte-favorites-modal';
@@ -1065,12 +1071,20 @@ const modalState = {
   expandedSwipeIds: new Set(),
   editingNoteSwipeId: -1,
   confirmMakeCanonicalSwipeId: -1,
+  confirmDeleteSwipeId: -1,
+  confirmPurgeFloorHidden: false,
+};
+
+const settingsModalState = {
+  confirmPurgeChatHidden: false,
 };
 
 function closeOverviewModal() {
   modalState.open = false;
   modalState.editingNoteSwipeId = -1;
   modalState.confirmMakeCanonicalSwipeId = -1;
+  modalState.confirmDeleteSwipeId = -1;
+  modalState.confirmPurgeFloorHidden = false;
   const modal = document.getElementById(MODAL_ID);
   if (modal) {
     try {
@@ -1096,6 +1110,8 @@ function openOverviewModal(mesId, { initialFilter = 'visible' } = {}) {
   modalState.expandedSwipeIds = new Set();
   modalState.editingNoteSwipeId = -1;
   modalState.confirmMakeCanonicalSwipeId = -1;
+  modalState.confirmDeleteSwipeId = -1;
+  modalState.confirmPurgeFloorHidden = false;
 
   renderOverviewModal({ rebuildShell: true });
 }
@@ -1129,6 +1145,8 @@ function renderOverviewModal({ rebuildShell = false } = {}) {
       modalState.open = false;
       modalState.editingNoteSwipeId = -1;
       modalState.confirmMakeCanonicalSwipeId = -1;
+      modalState.confirmDeleteSwipeId = -1;
+      modalState.confirmPurgeFloorHidden = false;
       modal.remove();
     });
     document.body.appendChild(modal);
@@ -1211,14 +1229,42 @@ function renderOverviewModal({ rebuildShell = false } = {}) {
   const subbarEl = modal.querySelector('.yte-modal-subbar');
   if (subbarEl) {
     if (modalState.filter === 'hidden' && summary.hiddenCount > 0) {
+      const purgePlan = getMessagePurgeableHiddenSwipes(message);
+      const canPurgeCount = purgePlan.purgeableIndices.length;
+      const skippedCount = purgePlan.skippedCanonicalCount + purgePlan.skippedStarredCount;
       subbarEl.hidden = false;
-      subbarEl.innerHTML = `
-        <span class="yte-modal-subbar-tip">点卡片下方「恢复并查看」可取消隐藏并立即切回该版本。</span>
-        <button type="button" class="yte-btn" data-modal-action="unhide-all">
-          <i class="fa-regular fa-eye"></i> 恢复全部 (${summary.hiddenCount})
-        </button>
-      `;
+      if (modalState.confirmPurgeFloorHidden && canPurgeCount > 0) {
+        const skippedTip = skippedCount > 0
+          ? `（自动保留 ${skippedCount} 条当前页/收藏备注）`
+          : '';
+        subbarEl.innerHTML = `
+          <div class="yte-confirm-strip is-danger yte-subbar-confirm">
+            <span>确认永久删除本楼 <b>${canPurgeCount}</b> 条已隐藏分支（释放约 <b>${formatByteSize(purgePlan.reclaimBytes)}</b>，不可恢复）${skippedTip}？</span>
+            <div class="yte-confirm-btns">
+              <button type="button" class="yte-btn yte-btn-danger" data-modal-action="confirm-purge-floor-hidden">确认永久删除</button>
+              <button type="button" class="yte-btn" data-modal-action="cancel-purge-floor-hidden">取消</button>
+            </div>
+          </div>
+        `;
+      } else {
+        modalState.confirmPurgeFloorHidden = false;
+        const sizeBadge = formatByteSize(purgePlan.reclaimBytes);
+        subbarEl.innerHTML = `
+          <span class="yte-modal-subbar-tip">这里相当于本楼回收站：点「恢复并查看」可找回，点「彻底清空」可物理删档释放空间（自动跳过当前页与收藏/备注）。</span>
+          <div class="yte-modal-subbar-actions">
+            <button type="button" class="yte-btn" data-modal-action="unhide-all">
+              <i class="fa-regular fa-eye"></i> 恢复全部 (${summary.hiddenCount})
+            </button>
+            ${canPurgeCount > 0 ? `
+              <button type="button" class="yte-btn yte-btn-danger-ghost" data-modal-action="ask-purge-floor-hidden" title="永久删除本楼 ${canPurgeCount} 条未收藏的已隐藏分支，释放约 ${sizeBadge} 存档空间">
+                <i class="fa-regular fa-trash-can"></i> 彻底清空 (${canPurgeCount} · ${sizeBadge})
+              </button>
+            ` : ''}
+          </div>
+        `;
+      }
     } else {
+      modalState.confirmPurgeFloorHidden = false;
       subbarEl.hidden = true;
       subbarEl.innerHTML = '';
     }
@@ -1230,6 +1276,11 @@ function renderOverviewModal({ rebuildShell = false } = {}) {
       const isExpanded = modalState.expandedSwipeIds.has(item.index);
       const isEditingNote = modalState.editingNoteSwipeId === item.index;
       const isConfirmingCanonical = modalState.confirmMakeCanonicalSwipeId === item.index;
+      const isConfirmingDelete = modalState.filter === 'hidden' && modalState.confirmDeleteSwipeId === item.index;
+      const canPermanentDeleteSingle = modalState.filter === 'hidden'
+        && item.meta.hidden
+        && summary.total > 1
+        && !item.isCanonical;
 
       const badges = [
         `<span class="yte-card-num">#${item.number}</span>`,
@@ -1264,7 +1315,15 @@ function renderOverviewModal({ rebuildShell = false } = {}) {
                <button type="button" class="yte-btn" data-modal-action="cancel-make-canonical">取消</button>
              </div>
            </div>`
-        : '';
+        : (isConfirmingDelete && canPermanentDeleteSingle
+          ? `<div class="yte-confirm-strip is-danger">
+               <span>确认永久删除 <b>#${item.number}</b>（约 ${formatByteSize(estimateSwipeBytes(message, item.index))}）？删除后将从存档彻底移除且不可撤销${item.meta.starred || item.meta.note ? '（注意：该条带有收藏或备注）' : ''}。</span>
+               <div class="yte-confirm-btns">
+                 <button type="button" class="yte-btn yte-btn-danger" data-modal-action="confirm-delete-swipe" data-swipeid="${item.index}">确认永久删除</button>
+                 <button type="button" class="yte-btn" data-modal-action="cancel-delete-swipe">取消</button>
+               </div>
+             </div>`
+          : '');
 
       return `
         <article class="yte-card ${item.isCanonical ? 'is-canonical' : ''} ${item.meta.hidden ? 'is-hidden' : ''}" data-swipeid="${item.index}">
@@ -1304,6 +1363,11 @@ function renderOverviewModal({ rebuildShell = false } = {}) {
             ${!isLatestMessage && !item.isCanonical ? `
               <button type="button" class="yte-btn" data-modal-action="ask-make-canonical" data-swipeid="${item.index}" title="将 #${item.number} 替为本楼当前页">
                 <i class="fa-solid fa-thumbtack"></i> 替为当前页
+              </button>
+            ` : ''}
+            ${canPermanentDeleteSingle ? `
+              <button type="button" class="yte-btn yte-btn-danger-ghost" data-modal-action="ask-delete-swipe" data-swipeid="${item.index}" title="永久删除 #${item.number} 并释放存档空间（不可撤销）">
+                <i class="fa-regular fa-trash-can"></i> 永久删除
               </button>
             ` : ''}
           </footer>
@@ -1457,7 +1521,92 @@ async function onModalClick(event) {
   }
   if (action === 'filter') {
     modalState.filter = btn.dataset.filter || 'visible';
+    modalState.confirmDeleteSwipeId = -1;
+    modalState.confirmPurgeFloorHidden = false;
     renderOverviewModal();
+    return;
+  }
+  if (action === 'ask-delete-swipe') {
+    modalState.confirmMakeCanonicalSwipeId = -1;
+    modalState.confirmPurgeFloorHidden = false;
+    modalState.confirmDeleteSwipeId = swipeId;
+    renderOverviewModal();
+    return;
+  }
+  if (action === 'cancel-delete-swipe') {
+    modalState.confirmDeleteSwipeId = -1;
+    renderOverviewModal();
+    return;
+  }
+  if (action === 'confirm-delete-swipe') {
+    if (rollingMesId !== -1 || autoRetryState.isGenerating) {
+      notify('正在生成回复中，请等本轮完成后再删除分支', 'warning');
+      return;
+    }
+    modalState.confirmDeleteSwipeId = -1;
+    const res = permanentlyDeleteSwipes(message, [swipeId], { allowCanonical: false });
+    if (!res.ok) {
+      notify(
+        res.reason === 'canonical_protected'
+          ? '当前页正在生效中，不能直接永久删除（请先切换到其他条再删）'
+          : '本楼仅剩最后 1 条分支，无法继续删除',
+        'warning',
+      );
+      renderOverviewModal();
+      return;
+    }
+    if (ctx.chatMetadata && typeof ctx.chatMetadata === 'object') {
+      ctx.chatMetadata.tainted = true;
+    }
+    restoreMessageToCanonicalDom(mesId, { keepExpanded: false });
+    modalState.expandedSwipeIds.clear();
+    await persistChatNow();
+    decorateMessageElement(mesId);
+    renderOverviewModal();
+    if (favoritesModalState.open) renderFavoritesOverviewModal({ rebuildShell: false });
+    notify(`已永久删除第 #${swipeId + 1} 条分支（释放约 ${formatByteSize(res.reclaimBytes)}）`, 'success');
+    return;
+  }
+  if (action === 'ask-purge-floor-hidden') {
+    modalState.confirmDeleteSwipeId = -1;
+    modalState.confirmMakeCanonicalSwipeId = -1;
+    modalState.confirmPurgeFloorHidden = true;
+    renderOverviewModal();
+    return;
+  }
+  if (action === 'cancel-purge-floor-hidden') {
+    modalState.confirmPurgeFloorHidden = false;
+    renderOverviewModal();
+    return;
+  }
+  if (action === 'confirm-purge-floor-hidden') {
+    if (rollingMesId !== -1 || autoRetryState.isGenerating) {
+      notify('正在生成回复中，请等本轮完成后再清理分支', 'warning');
+      return;
+    }
+    modalState.confirmPurgeFloorHidden = false;
+    const plan = getMessagePurgeableHiddenSwipes(message);
+    if (!plan.purgeableIndices.length) {
+      renderOverviewModal();
+      notify('没有可永久清理的普通已隐藏分支', 'info');
+      return;
+    }
+    const res = permanentlyDeleteSwipes(message, plan.purgeableIndices, { allowCanonical: false });
+    if (!res.ok || res.deletedCount === 0) {
+      renderOverviewModal();
+      notify('未能清理隐藏分支，请稍后重试', 'warning');
+      return;
+    }
+    if (ctx.chatMetadata && typeof ctx.chatMetadata === 'object') {
+      ctx.chatMetadata.tainted = true;
+    }
+    restoreMessageToCanonicalDom(mesId, { keepExpanded: false });
+    modalState.expandedSwipeIds.clear();
+    await persistChatNow();
+    decorateMessageElement(mesId);
+    renderOverviewModal();
+    if (favoritesModalState.open) renderFavoritesOverviewModal({ rebuildShell: false });
+    notify(`已彻底清空本楼 ${res.deletedCount} 条隐藏分支，释放约 ${formatByteSize(res.reclaimBytes)}`, 'success');
     return;
   }
   if (action === 'reroll-floor') {
@@ -2316,7 +2465,7 @@ function renderSettingsModal() {
     modal = document.createElement('dialog');
     modal.id = SETTINGS_MODAL_ID;
     modal.className = 'yte-modal-dialog yte-settings-dialog';
-    modal.addEventListener('click', event => {
+    modal.addEventListener('click', async event => {
       if (event.target === modal) {
         closeSettingsModal();
         return;
@@ -2330,12 +2479,55 @@ function renderSettingsModal() {
         closeSettingsModal();
         openFavoritesOverviewModal();
       } else if (action === 'reset') {
+        settingsModalState.confirmPurgeChatHidden = false;
         updateSettings(null);
         notify('已恢复重Roll助手默认设置', 'info');
       } else if (action === 'pick-attempts') {
         updateSettings({ autoRetryMaxAttempts: Number(actBtn.dataset.val) || 2 });
       } else if (action === 'pick-minchars') {
         updateSettings({ autoRetryMinChars: Number(actBtn.dataset.val) || 0 });
+      } else if (action === 'ask-purge-chat-hidden') {
+        settingsModalState.confirmPurgeChatHidden = true;
+        renderSettingsModal();
+      } else if (action === 'cancel-purge-chat-hidden') {
+        settingsModalState.confirmPurgeChatHidden = false;
+        renderSettingsModal();
+      } else if (action === 'confirm-purge-chat-hidden') {
+        if (rollingMesId !== -1 || autoRetryState.isGenerating) {
+          notify('正在生成回复中，请等本轮完成后再清理存档', 'warning');
+          return;
+        }
+        settingsModalState.confirmPurgeChatHidden = false;
+        const liveCtx = getCtx();
+        const liveChat = liveCtx?.chat;
+        if (!Array.isArray(liveChat) || liveChat.length <= 1) {
+          renderSettingsModal();
+          notify('当前没有打开的角色对话', 'info');
+          return;
+        }
+        const res = purgeChatHiddenSwipes(liveChat);
+        if (res.deletedCount === 0) {
+          renderSettingsModal();
+          notify('当前存档没有需要清理的未收藏隐藏分支', 'info');
+          return;
+        }
+        if (liveCtx.chatMetadata && typeof liveCtx.chatMetadata === 'object') {
+          liveCtx.chatMetadata.tainted = true;
+        }
+        for (const affectedMesId of res.affectedMesIds) {
+          restoreMessageToCanonicalDom(affectedMesId, { keepExpanded: false });
+          decorateMessageElement(affectedMesId);
+        }
+        await persistChatNow();
+        if (modalState.open) {
+          modalState.expandedSwipeIds.clear();
+          renderOverviewModal();
+        }
+        if (favoritesModalState.open) {
+          renderFavoritesOverviewModal({ rebuildShell: false });
+        }
+        renderSettingsModal();
+        notify(`已清理 ${res.floorCount} 个楼层共 ${res.deletedCount} 条隐藏分支，存档瘦身约 ${formatByteSize(res.reclaimBytes)}`, 'success');
       }
     });
     modal.addEventListener('change', event => {
@@ -2349,7 +2541,10 @@ function renderSettingsModal() {
         updateSettings({ autoRetryMustContain: markerInput.value });
       }
     });
-    modal.addEventListener('close', () => modal.remove());
+    modal.addEventListener('close', () => {
+      settingsModalState.confirmPurgeChatHidden = false;
+      modal.remove();
+    });
     document.body.appendChild(modal);
   }
 
@@ -2364,6 +2559,49 @@ function renderSettingsModal() {
   ]
     .map(([n, label]) => `<button type="button" class="yte-pill-opt ${settings.autoRetryMinChars === n ? 'is-active' : ''}" data-settings-action="pick-minchars" data-val="${n}">${label}</button>`)
     .join('');
+
+  const liveChatForStats = getCtx()?.chat;
+  const hasActiveChat = Array.isArray(liveChatForStats) && liveChatForStats.length > 1;
+  const chatHiddenStats = hasActiveChat ? summarizeChatHiddenSwipes(liveChatForStats) : null;
+  const chatPurgeSizeLabel = chatHiddenStats ? formatByteSize(chatHiddenStats.reclaimBytes) : '0 B';
+  if (!chatHiddenStats || chatHiddenStats.purgeableCount === 0) {
+    settingsModalState.confirmPurgeChatHidden = false;
+  }
+  const chatCleanupHtml = !hasActiveChat
+    ? `<div class="yte-setting-row is-stack">
+         <div class="yte-setting-copy">
+           <b>清理当前存档全部已隐藏分支</b>
+           <small>打开任意角色对话后，可在此一键扫描并物理清理整份存档里的未收藏隐藏分支。</small>
+         </div>
+       </div>`
+    : (chatHiddenStats.purgeableCount === 0
+      ? `<div class="yte-setting-row is-stack">
+           <div class="yte-setting-copy">
+             <b>当前存档很干净，无需瘦身</b>
+             <small>未发现待清理的普通已隐藏分支${chatHiddenStats.skippedProtectedCount > 0 ? `（另有 ${chatHiddenStats.skippedProtectedCount} 条隐藏分支因属当前页或带收藏/备注而自动保留）` : ''}。</small>
+           </div>
+         </div>`
+      : (settingsModalState.confirmPurgeChatHidden
+        ? `<div class="yte-setting-row is-stack">
+             <div class="yte-confirm-strip is-danger">
+               <span>确认从当前聊天存档中永久删除 <b>${chatHiddenStats.floorCount}</b> 个楼层共 <b>${chatHiddenStats.purgeableCount}</b> 条已隐藏分支（预计释放约 <b>${chatPurgeSizeLabel}</b>，不可撤销）？${chatHiddenStats.skippedProtectedCount > 0 ? `（已自动保护 ${chatHiddenStats.skippedProtectedCount} 条当前页/收藏备注）` : ''}</span>
+               <div class="yte-confirm-btns">
+                 <button type="button" class="yte-btn yte-btn-danger" data-settings-action="confirm-purge-chat-hidden">确认永久清理</button>
+                 <button type="button" class="yte-btn" data-settings-action="cancel-purge-chat-hidden">取消</button>
+               </div>
+             </div>
+           </div>`
+        : `<div class="yte-setting-row is-stack">
+             <div class="yte-setting-copy">
+               <b>清理当前存档全部已隐藏分支</b>
+               <small>检测到 <b>${chatHiddenStats.floorCount}</b> 个楼层共 <b>${chatHiddenStats.purgeableCount}</b> 条未收藏的已隐藏分支（约 <b>${chatPurgeSizeLabel}</b>）；自动保护每楼当前页与带收藏/备注的分支${chatHiddenStats.skippedProtectedCount > 0 ? `（已保留 ${chatHiddenStats.skippedProtectedCount} 条）` : ''}。</small>
+             </div>
+             <div class="yte-settings-cleanup-actions">
+               <button type="button" class="yte-btn yte-btn-danger-ghost" data-settings-action="ask-purge-chat-hidden">
+                 <i class="fa-regular fa-trash-can"></i> 一键清理已隐藏 (${chatHiddenStats.purgeableCount} 条 · 约 ${chatPurgeSizeLabel})
+               </button>
+             </div>
+           </div>`));
 
   modal.innerHTML = `
     <section class="yte-modal yte-settings-modal" aria-label="砚台重Roll助手设置">
@@ -2473,6 +2711,11 @@ function renderSettingsModal() {
             </div>
           ` : ''}
         </div>
+
+        <div class="yte-settings-group">
+          <div class="yte-settings-group-title">存档瘦身（回收站彻底清理）</div>
+          ${chatCleanupHtml}
+        </div>
       </div>
     </section>
   `;
@@ -2487,6 +2730,7 @@ function renderSettingsModal() {
 }
 
 function openSettingsModal() {
+  settingsModalState.confirmPurgeChatHidden = false;
   renderSettingsModal();
 }
 

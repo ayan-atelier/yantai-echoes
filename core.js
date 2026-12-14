@@ -593,3 +593,299 @@ export function mergeRescuedSwipesOnRegenerate(newMessage, snapshot) {
 
   return true;
 }
+
+const utf8Encoder = typeof TextEncoder === 'function' ? new TextEncoder() : null;
+
+function utf8ByteLength(str) {
+  const text = String(str ?? '');
+  if (!text) return 0;
+  if (utf8Encoder) {
+    try {
+      return utf8Encoder.encode(text).length;
+    } catch (_) {
+      // fall through
+    }
+  }
+  return text.length * 2;
+}
+
+/**
+ * Estimate the serialized storage footprint (in UTF-8 bytes) of a single swipe entry
+ * including its text and paired `swipe_info` metadata (such as reasoning/thinking traces).
+ * @param {object} message
+ * @param {number} swipeId
+ * @returns {number}
+ */
+export function estimateSwipeBytes(message, swipeId) {
+  const swipes = getMessageSwipes(message);
+  if (!message || !Number.isInteger(swipeId) || swipeId < 0 || swipeId >= swipes.length) {
+    return 0;
+  }
+  let bytes = utf8ByteLength(swipes[swipeId]);
+  const info = message.swipe_info?.[swipeId];
+  if (info && typeof info === 'object') {
+    try {
+      bytes += utf8ByteLength(JSON.stringify(info));
+    } catch (_) {
+      bytes += utf8ByteLength(info.extra?.reasoning || '');
+    }
+  }
+  return bytes;
+}
+
+/**
+ * Format a byte count into a concise human-readable label.
+ * @param {number} bytes
+ * @returns {string}
+ */
+export function formatByteSize(bytes) {
+  const n = Math.max(0, Number(bytes) || 0);
+  if (n < 1024) return `${Math.round(n)} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+/**
+ * Plan which hidden swipes on a single floor are safe to permanently delete.
+ * By default protects the active canonical swipe, any starred/noted swipe,
+ * and always guarantees at least 1 swipe remains on the message.
+ * @param {object} message
+ * @param {{ protectStarredOrNoted?: boolean, protectCanonical?: boolean }} [options]
+ */
+export function getMessagePurgeableHiddenSwipes(
+  message,
+  { protectStarredOrNoted = true, protectCanonical = true } = {},
+) {
+  const summary = summarizeMessageEchoes(message);
+  const purgeableIndices = [];
+  let skippedCanonicalCount = 0;
+  let skippedStarredCount = 0;
+  let reclaimBytes = 0;
+
+  if (summary.total <= 1 || summary.hiddenCount === 0) {
+    return {
+      total: summary.total,
+      hiddenCount: summary.hiddenCount,
+      purgeableIndices,
+      skippedCanonicalCount,
+      skippedStarredCount,
+      reclaimBytes,
+    };
+  }
+
+  for (const item of summary.items) {
+    if (!item.meta.hidden) continue;
+    if (protectCanonical && item.isCanonical) {
+      skippedCanonicalCount += 1;
+      continue;
+    }
+    if (protectStarredOrNoted && (item.meta.starred || Boolean(item.meta.note))) {
+      skippedStarredCount += 1;
+      continue;
+    }
+    purgeableIndices.push(item.index);
+  }
+
+  // Hard safety guard: never leave a message with 0 swipes.
+  if (purgeableIndices.length >= summary.total) {
+    purgeableIndices.pop();
+  }
+
+  for (const idx of purgeableIndices) {
+    reclaimBytes += estimateSwipeBytes(message, idx);
+  }
+
+  return {
+    total: summary.total,
+    hiddenCount: summary.hiddenCount,
+    purgeableIndices,
+    skippedCanonicalCount,
+    skippedStarredCount,
+    reclaimBytes,
+  };
+}
+
+/**
+ * Permanently remove one or more swipes from a message while keeping
+ * `swipes`, `swipe_info`, `swipe_id`, `mes`, and `extra.yantai_echoes_map`
+ * 100% consistent and preserving all remaining favorites/notes/hidden flags.
+ *
+ * Never deletes the last remaining swipe on a message, and refuses to delete
+ * the active canonical swipe unless `allowCanonical: true` is explicitly passed.
+ *
+ * @param {object} message
+ * @param {number[]} indicesToDelete
+ * @param {{ allowCanonical?: boolean }} [options]
+ */
+export function permanentlyDeleteSwipes(message, indicesToDelete, { allowCanonical = false } = {}) {
+  if (!message || typeof message !== 'object' || !Array.isArray(message.swipes) || message.swipes.length <= 1) {
+    return { ok: false, reason: 'cannot_delete_last', deletedCount: 0, deletedIndices: [], reclaimBytes: 0 };
+  }
+
+  const totalBefore = message.swipes.length;
+  const oldCanonicalSwipeId = Math.max(0, Math.min(totalBefore - 1, Number(message.swipe_id ?? 0) || 0));
+
+  const uniqueValid = Array.from(
+    new Set(
+      (Array.isArray(indicesToDelete) ? indicesToDelete : [indicesToDelete])
+        .map(v => Number(v))
+        .filter(idx => Number.isInteger(idx) && idx >= 0 && idx < totalBefore),
+    ),
+  ).sort((a, b) => a - b);
+
+  const targets = allowCanonical
+    ? uniqueValid
+    : uniqueValid.filter(idx => idx !== oldCanonicalSwipeId);
+
+  if (targets.length === 0) {
+    return {
+      ok: false,
+      reason: uniqueValid.includes(oldCanonicalSwipeId) && !allowCanonical ? 'canonical_protected' : 'empty_targets',
+      deletedCount: 0,
+      deletedIndices: [],
+      reclaimBytes: 0,
+    };
+  }
+
+  if (targets.length >= totalBefore) {
+    return { ok: false, reason: 'cannot_delete_last', deletedCount: 0, deletedIndices: [], reclaimBytes: 0 };
+  }
+
+  let reclaimBytes = 0;
+  const deletedHashes = new Set();
+  for (const idx of targets) {
+    reclaimBytes += estimateSwipeBytes(message, idx);
+    deletedHashes.add(hashSwipeText(message.swipes[idx]));
+  }
+
+  const hasSwipeInfo = Array.isArray(message.swipe_info) && message.swipe_info.length > 0;
+  if (hasSwipeInfo) {
+    while (message.swipe_info.length < totalBefore) {
+      message.swipe_info.push({});
+    }
+  }
+
+  // Splice from highest index down so lower indices never shift mid-loop.
+  for (let i = targets.length - 1; i >= 0; i--) {
+    const idx = targets[i];
+    message.swipes.splice(idx, 1);
+    if (hasSwipeInfo) {
+      message.swipe_info.splice(idx, 1);
+    }
+  }
+
+  // Clean up orphaned hashes from yantai_echoes_map ONLY if no surviving swipe shares that exact text hash.
+  if (message.extra?.yantai_echoes_map && typeof message.extra.yantai_echoes_map === 'object') {
+    const survivingHashes = new Set(message.swipes.map(txt => hashSwipeText(txt)));
+    for (const hash of deletedHashes) {
+      if (!survivingHashes.has(hash)) {
+        delete message.extra.yantai_echoes_map[hash];
+      }
+    }
+  }
+
+  const deletedCanonical = targets.includes(oldCanonicalSwipeId);
+  const deletedBeforeCanonical = targets.filter(idx => idx < oldCanonicalSwipeId).length;
+  const newCanonicalSwipeId = Math.max(
+    0,
+    Math.min(message.swipes.length - 1, oldCanonicalSwipeId - deletedBeforeCanonical),
+  );
+  message.swipe_id = newCanonicalSwipeId;
+
+  if (deletedCanonical) {
+    message.mes = message.swipes[newCanonicalSwipeId] ?? '';
+    const info = message.swipe_info?.[newCanonicalSwipeId];
+    if (info && typeof info === 'object') {
+      if (info.send_date) message.send_date = info.send_date;
+      if (info.gen_started) message.gen_started = info.gen_started;
+      if (info.gen_finished) message.gen_finished = info.gen_finished;
+      if (info.extra && typeof info.extra === 'object') {
+        const echoesMap = message.extra?.yantai_echoes_map;
+        message.extra = structuredClone(info.extra);
+        if (echoesMap) message.extra.yantai_echoes_map = echoesMap;
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    deletedCount: targets.length,
+    deletedIndices: targets,
+    reclaimBytes,
+    oldCanonicalSwipeId,
+    newCanonicalSwipeId,
+    canonicalChanged: deletedCanonical,
+    remainingTotal: message.swipes.length,
+  };
+}
+
+/**
+ * Scan the entire active chat for purgeable hidden swipes across all eligible AI floors.
+ * @param {Array<object>} chat
+ */
+export function summarizeChatHiddenSwipes(chat) {
+  const floors = [];
+  let purgeableCount = 0;
+  let totalHiddenCount = 0;
+  let skippedProtectedCount = 0;
+  let reclaimBytes = 0;
+
+  if (!Array.isArray(chat)) {
+    return { floorCount: 0, purgeableCount: 0, totalHiddenCount: 0, skippedProtectedCount: 0, reclaimBytes: 0, floors };
+  }
+
+  for (let mesId = 1; mesId < chat.length; mesId++) {
+    const message = chat[mesId];
+    if (!isEchoesEligibleMessage(mesId, message)) continue;
+    const plan = getMessagePurgeableHiddenSwipes(message, { protectStarredOrNoted: true, protectCanonical: true });
+    totalHiddenCount += plan.hiddenCount;
+    skippedProtectedCount += plan.skippedCanonicalCount + plan.skippedStarredCount;
+    if (plan.purgeableIndices.length > 0) {
+      purgeableCount += plan.purgeableIndices.length;
+      reclaimBytes += plan.reclaimBytes;
+      floors.push({
+        mesId,
+        purgeableIndices: plan.purgeableIndices,
+        reclaimBytes: plan.reclaimBytes,
+      });
+    }
+  }
+
+  return {
+    floorCount: floors.length,
+    purgeableCount,
+    totalHiddenCount,
+    skippedProtectedCount,
+    reclaimBytes,
+    floors,
+  };
+}
+
+/**
+ * Permanently delete all safe-to-purge (non-canonical, non-starred/noted) hidden swipes
+ * across every eligible floor in the active chat.
+ * @param {Array<object>} chat
+ */
+export function purgeChatHiddenSwipes(chat) {
+  const summary = summarizeChatHiddenSwipes(chat);
+  let deletedCount = 0;
+  let reclaimBytes = 0;
+  const affectedMesIds = [];
+
+  for (const floor of summary.floors) {
+    const res = permanentlyDeleteSwipes(chat[floor.mesId], floor.purgeableIndices, { allowCanonical: false });
+    if (res.ok && res.deletedCount > 0) {
+      deletedCount += res.deletedCount;
+      reclaimBytes += res.reclaimBytes;
+      affectedMesIds.push(floor.mesId);
+    }
+  }
+
+  return {
+    floorCount: affectedMesIds.length,
+    deletedCount,
+    skippedProtectedCount: summary.skippedProtectedCount,
+    reclaimBytes,
+    affectedMesIds,
+  };
+}

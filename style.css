@@ -605,7 +605,7 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
   line-height: 1.7;
 }
 
-:is(#yte-overview-modal, #yte-favorites-modal) .yte-confirm-strip {
+:is(#yte-overview-modal, #yte-favorites-modal, #yte-settings-modal) .yte-confirm-strip {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -616,12 +616,41 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
   border-radius: 8px;
   background: color-mix(in srgb, var(--yte-accent) 12%, transparent);
   font-size: 12px;
+  line-height: 1.45;
+  width: 100%;
+  box-sizing: border-box;
 }
 
-:is(#yte-overview-modal, #yte-favorites-modal) .yte-confirm-btns {
+:is(#yte-overview-modal, #yte-favorites-modal, #yte-settings-modal) .yte-confirm-strip.is-danger {
+  border-color: color-mix(in srgb, #d9534f 68%, var(--yte-border));
+  background: color-mix(in srgb, #d9534f 11%, transparent);
+}
+
+:is(#yte-overview-modal, #yte-favorites-modal, #yte-settings-modal) .yte-confirm-btns {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
+}
+
+:is(#yte-overview-modal, #yte-favorites-modal, #yte-settings-modal) .yte-btn-danger-ghost {
+  color: #d9534f;
+  border-color: color-mix(in srgb, #d9534f 45%, var(--yte-border));
+}
+
+:is(#yte-overview-modal, #yte-favorites-modal, #yte-settings-modal) .yte-btn-danger-ghost:hover {
+  background: color-mix(in srgb, #d9534f 14%, transparent);
+  border-color: #d9534f;
+}
+
+:is(#yte-overview-modal, #yte-favorites-modal, #yte-settings-modal) .yte-btn-danger {
+  background: #c94440;
+  border-color: #c94440;
+  color: #fff;
+}
+
+:is(#yte-overview-modal, #yte-favorites-modal, #yte-settings-modal) .yte-btn-danger:hover {
+  filter: brightness(1.06);
 }
 
 :is(#yte-overview-modal, #yte-favorites-modal) .yte-empty {
@@ -736,6 +765,27 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
 
 #yte-overview-modal .yte-modal-subbar-tip {
   color: var(--yte-muted);
+  flex: 1 1 220px;
+  line-height: 1.45;
+}
+
+#yte-overview-modal .yte-modal-subbar-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+#yte-overview-modal .yte-subbar-confirm {
+  margin: 0;
+}
+
+#yte-settings-modal .yte-settings-cleanup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
 }
 
 /* ============================================================================
