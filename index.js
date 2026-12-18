@@ -20,10 +20,15 @@ import {
   sortFavoriteItems,
   summarizeChatHiddenSwipes,
   summarizeMessageEchoes,
-} from './core.js?v=1.2.1';
+} from './core.js?v=1.3.0';
+import {
+  getActiveLang,
+  syncActiveLang,
+  t,
+} from './i18n.js?v=1.3.0';
 
 const EXTENSION_KEY = 'yantai_echoes';
-const ECHOES_VERSION = '1.2.1';
+const ECHOES_VERSION = '1.3.0';
 const CONTROL_KEY = Symbol.for('yantai.control.registry.v1');
 const MODAL_ID = 'yte-overview-modal';
 const FAVORITES_MODAL_ID = 'yte-favorites-modal';
@@ -98,30 +103,54 @@ function getCtx() {
 function getSettings() {
   const ctx = getCtx();
   const root = ctx?.extensionSettings;
-  if (!root) return normalizeSettings();
+  if (!root) {
+    const fb = normalizeSettings();
+    syncActiveLang(fb.language);
+    return fb;
+  }
   const normalized = normalizeSettings(root[EXTENSION_KEY]);
   if (!root[EXTENSION_KEY] || typeof root[EXTENSION_KEY] !== 'object') {
     root[EXTENSION_KEY] = { ...normalized };
   } else {
     Object.assign(root[EXTENSION_KEY], normalized);
   }
+  syncActiveLang(root[EXTENSION_KEY].language);
   return root[EXTENSION_KEY];
+}
+
+function getLocalizedPreview(rawText) {
+  const res = extractCleanPreview(rawText);
+  const preview = res.previewKind === 'empty'
+    ? t('preview.empty')
+    : (res.previewKind === 'markup_only' ? t('preview.markupOnly') : res.preview);
+  return { ...res, preview };
+}
+
+function formatAutoRetryReason(check) {
+  return check?.detailKey ? t(check.detailKey, check.detailParams || {}) : (check?.label || '');
 }
 
 function updateSettings(patch = null, { notifyExternal = true } = {}) {
   const ctx = getCtx();
   const root = ctx?.extensionSettings;
   const current = getSettings();
+  const prevLang = getActiveLang();
   const next = patch === null ? normalizeSettings() : normalizeSettings({ ...current, ...patch });
   if (root) {
     root[EXTENSION_KEY] = { ...next };
   }
+  syncActiveLang(next.language);
+  const langChanged = getActiveLang() !== prevLang;
   saveSettings();
   if (!next.enabled) {
     cancelPendingAutoRetry();
     restoreAllPreviews();
   } else if (!next.autoRetryEnabled) {
     cancelPendingAutoRetry();
+  }
+  if (langChanged) {
+    refreshExtensionDrawerLocalization();
+    registerControlModule();
   }
   syncExtensionDrawerSettingsUi();
   syncWandFavoritesButton();
@@ -130,10 +159,10 @@ function updateSettings(patch = null, { notifyExternal = true } = {}) {
   }
   decorateAllMessages();
   if (modalState.open) {
-    renderOverviewModal();
+    renderOverviewModal({ rebuildShell: langChanged });
   }
   if (favoritesModalState.open) {
-    renderFavoritesOverviewModal();
+    renderFavoritesOverviewModal({ rebuildShell: langChanged });
   }
   if (notifyExternal) {
     globalThis.dispatchEvent?.(new CustomEvent('yantai:echoes:settings-updated'));
@@ -153,7 +182,7 @@ async function persistChatNow() {
     await ctx.saveChat?.();
     ctx.saveMetadataDebounced?.();
   } catch (err) {
-    console.warn('[重Roll助手] 保存聊天数据失败:', err);
+    console.warn('[Echoes] Failed to save chat:', err);
   }
 }
 
@@ -173,7 +202,7 @@ function esc(value) {
 
 function notify(message, type = 'info') {
   if (globalThis.toastr && typeof globalThis.toastr[type] === 'function') {
-    globalThis.toastr[type](message, '重Roll助手', { timeOut: 2600 });
+    globalThis.toastr[type](message, t('meta.toastTitle'), { timeOut: 2600 });
   }
 }
 
@@ -191,7 +220,7 @@ function formatSwipeTextToHtml(mesId, message, rawText, isReasoning = false) {
         Boolean(isReasoning),
       );
     } catch (err) {
-      console.warn('[重Roll助手] messageFormatting 渲染回退:', err);
+      console.warn('[Echoes] messageFormatting fallback:', err);
     }
   }
   return esc(rawText).replace(/\r?\n/g, '<br>');
@@ -231,7 +260,7 @@ function notifyMessageDomUpdated(mesId) {
       });
     } catch (err) {
       isInternalRenderEmit = false;
-      console.warn('[重Roll助手] 触发消息渲染事件异常:', err);
+      console.warn('[Echoes] Render event emit warning:', err);
     }
   }
 }
@@ -536,18 +565,18 @@ function decorateMessageElement(mesId) {
       counterEl.textContent = `${starMark}${activeSwipeId + 1}/${summary.total}${previewMark}`;
     }
 
-    const noteHint = activeMeta.note ? ` · 备注：${activeMeta.note}` : '';
-    const previewHint = isPreviewingOther ? `（正在回看 #${activeSwipeId + 1}，AI 仍读原路线 #${summary.canonicalSwipeId + 1}）` : '';
-    counterEl.title = `点击展开/收起本楼「重Roll助手」工具栏${previewHint}${noteHint}`;
+    const noteHint = activeMeta.note ? t('counter.noteHint', { note: activeMeta.note }) : '';
+    const previewHint = isPreviewingOther
+      ? t('counter.previewHint', { active: activeSwipeId + 1, canonical: summary.canonicalSwipeId + 1 })
+      : '';
+    counterEl.title = t('counter.title', { previewHint, noteHint });
   }
 
   if (!isLatestMessage && leftEl) {
-    leftEl.title = canSwipeLeft ? '查看上一条重 roll（不影响当前主线进度）' : '';
+    leftEl.title = canSwipeLeft ? t('counter.leftTitle') : '';
   }
   if (!isLatestMessage && rightEl) {
-    rightEl.title = isAtLastSwipe
-      ? '已到最后一页，点击展开「重Roll助手」工具栏（可重 roll 或管理分支）'
-      : '查看下一条重 roll（不影响当前主线进度）';
+    rightEl.title = isAtLastSwipe ? t('counter.rightLastTitle') : t('counter.rightNextTitle');
   }
 
   // Only render the inline action dock when the user has actively clicked `<`, `2/3`, or `>` on this floor
@@ -569,25 +598,28 @@ function decorateMessageElement(mesId) {
   }
   dock.dataset.mesid = String(mesId);
 
+  const hiddenSuffix = summary.hiddenCount
+    ? t('dock.statusHiddenSuffix', { count: summary.hiddenCount })
+    : '';
   const statusHtml = isPreviewingOther
-    ? `<span class="yte-status is-preview">当前 <b>#${activeSwipeId + 1}/${summary.total}</b> <small>（仅预览）</small></span>`
-    : `<span class="yte-status">当前 <b>#${activeSwipeId + 1}/${summary.total}</b>${summary.hiddenCount ? ` <small>（已藏 ${summary.hiddenCount}）</small>` : ''}</span>`;
+    ? `<span class="yte-status is-preview">${t('dock.statusPreview', { active: activeSwipeId + 1, total: summary.total })}</span>`
+    : `<span class="yte-status">${t('dock.statusActive', { active: activeSwipeId + 1, total: summary.total, hiddenSuffix })}</span>`;
 
   const hiddenFloorTagHtml = isHiddenFloor
-    ? `<span class="yte-floor-hidden-tag" title="该楼层已隐藏，不影响主线上下文">已隐藏楼层</span>`
+    ? `<span class="yte-floor-hidden-tag" title="${esc(t('dock.hiddenFloorTitle'))}">${esc(t('dock.hiddenFloorTag'))}</span>`
     : '';
 
   const chatFavSummary = collectChatFavorites(chat);
 
   const noteBadgeHtml = activeMeta.note && !state?.editingNote
-    ? `<button type="button" class="yte-note-tag" data-action="edit-note" data-mesid="${mesId}" data-swipeid="${activeSwipeId}" title="点击修改备注"><i class="fa-solid fa-tag"></i> ${esc(activeMeta.note)}</button>`
+    ? `<button type="button" class="yte-note-tag" data-action="edit-note" data-mesid="${mesId}" data-swipeid="${activeSwipeId}" title="${esc(t('dock.noteEditTitle'))}"><i class="fa-solid fa-tag"></i> ${esc(activeMeta.note)}</button>`
     : '';
 
   const noteEditorHtml = state?.editingNote
     ? `<div class="yte-note-inline">
-         <input type="text" class="yte-note-input" data-mesid="${mesId}" data-swipeid="${activeSwipeId}" value="${esc(activeMeta.note)}" placeholder="给 #${activeSwipeId + 1} 加备注（如：超甜/修罗场/备选路线B）…" maxlength="80">
-         <button type="button" class="yte-btn yte-btn-primary" data-action="save-note" data-mesid="${mesId}" data-swipeid="${activeSwipeId}">保存</button>
-         <button type="button" class="yte-btn" data-action="cancel-note" data-mesid="${mesId}">取消</button>
+         <input type="text" class="yte-note-input" data-mesid="${mesId}" data-swipeid="${activeSwipeId}" value="${esc(activeMeta.note)}" placeholder="${esc(t('dock.notePlaceholder', { num: activeSwipeId + 1 }))}" maxlength="80">
+         <button type="button" class="yte-btn yte-btn-primary" data-action="save-note" data-mesid="${mesId}" data-swipeid="${activeSwipeId}">${esc(t('common.save'))}</button>
+         <button type="button" class="yte-btn" data-action="cancel-note" data-mesid="${mesId}">${esc(t('common.cancel'))}</button>
        </div>`
     : '';
 
@@ -600,44 +632,44 @@ function decorateMessageElement(mesId) {
           ${noteBadgeHtml}
         </div>
         <div class="yte-bar-top-actions">
-          <button type="button" class="yte-close-bar" data-action="open-settings" data-mesid="${mesId}" title="打开重Roll助手设置（含空回/截断自动重Roll）">
-            <i class="fa-solid fa-gear"></i> 设置
+          <button type="button" class="yte-close-bar" data-action="open-settings" data-mesid="${mesId}" title="${esc(t('dock.settingsTitle'))}">
+            <i class="fa-solid fa-gear"></i> ${esc(t('common.settings'))}
           </button>
-          <button type="button" class="yte-close-bar" data-action="collapse-bar" data-mesid="${mesId}" title="${isPreviewingOther ? `恢复显示原路 #${summary.canonicalSwipeId + 1} 并收起` : '收起工具栏'}">
-            ${isPreviewingOther ? `<i class="fa-solid fa-rotate-left"></i> 回到原路 #${summary.canonicalSwipeId + 1}` : `<i class="fa-solid fa-xmark"></i> 收起`}
+          <button type="button" class="yte-close-bar" data-action="collapse-bar" data-mesid="${mesId}" title="${esc(isPreviewingOther ? t('dock.backToActiveTitle', { canonical: summary.canonicalSwipeId + 1 }) : t('dock.collapseTitle'))}">
+            ${isPreviewingOther ? `<i class="fa-solid fa-rotate-left"></i> ${esc(t('dock.backToActive', { canonical: summary.canonicalSwipeId + 1 }))}` : `<i class="fa-solid fa-xmark"></i> ${esc(t('common.collapse'))}`}
           </button>
         </div>
       </div>
       <div class="yte-bar-mid">
-        <button type="button" class="yte-btn" data-action="open-modal" data-mesid="${mesId}" title="查看本楼全部 ${summary.total} 条可能、搜索或恢复隐藏条目">
-          <i class="fa-solid fa-layer-group"></i> 全部 (${summary.total})
+        <button type="button" class="yte-btn" data-action="open-modal" data-mesid="${mesId}" title="${esc(t('dock.allTitle', { total: summary.total }))}">
+          <i class="fa-solid fa-layer-group"></i> ${esc(t('dock.allBtn', { total: summary.total }))}
         </button>
-        <button type="button" class="yte-btn ${chatFavSummary.totalCount > 0 ? 'is-starred' : ''}" data-action="open-favorites" data-mesid="${mesId}" title="一键查看当前聊天里所有收藏/备注过的楼层并直接跳转">
-          <i class="fa-solid fa-star"></i> 收藏总览${chatFavSummary.totalCount > 0 ? ` (${chatFavSummary.totalCount})` : ''}
+        <button type="button" class="yte-btn ${chatFavSummary.totalCount > 0 ? 'is-starred' : ''}" data-action="open-favorites" data-mesid="${mesId}" title="${esc(t('dock.favoritesTitle'))}">
+          <i class="fa-solid fa-star"></i> ${esc(t('common.favorites'))}${chatFavSummary.totalCount > 0 ? ` (${chatFavSummary.totalCount})` : ''}
         </button>
         ${summary.hiddenCount > 0 ? `
-          <button type="button" class="yte-btn yte-btn-hidden-shortcut" data-action="open-modal-hidden" data-mesid="${mesId}" title="直接查看并一键恢复本楼已隐藏的 ${summary.hiddenCount} 条可能">
-            <i class="fa-regular fa-eye-slash"></i> 已隐藏 (${summary.hiddenCount})
+          <button type="button" class="yte-btn yte-btn-hidden-shortcut" data-action="open-modal-hidden" data-mesid="${mesId}" title="${esc(t('dock.hiddenShortcutTitle', { count: summary.hiddenCount }))}">
+            <i class="fa-regular fa-eye-slash"></i> ${esc(t('dock.hiddenShortcutBtn', { count: summary.hiddenCount }))}
           </button>
         ` : ''}
         ${!isLatestMessage ? `
-          <button type="button" class="yte-btn yte-btn-primary" data-action="branch-from-current" data-mesid="${mesId}" data-swipeid="${activeSwipeId}" title="保留原路线存档，并以当前 #${activeSwipeId + 1} 为起点开启新分支继续玩">
-            <i class="fa-solid fa-code-branch"></i> 保存并开启新分支
+          <button type="button" class="yte-btn yte-btn-primary" data-action="branch-from-current" data-mesid="${mesId}" data-swipeid="${activeSwipeId}" title="${esc(t('dock.branchTitle', { num: activeSwipeId + 1 }))}">
+            <i class="fa-solid fa-code-branch"></i> ${esc(t('dock.branchBtn'))}
           </button>
         ` : ''}
       </div>
       <div class="yte-bar-bottom">
-        <button type="button" class="yte-btn ${activeMeta.starred ? 'is-starred' : ''}" data-action="toggle-star" data-mesid="${mesId}" data-swipeid="${activeSwipeId}" title="${activeMeta.starred ? '取消收藏' : '标星收藏'}">
-          <i class="fa-${activeMeta.starred ? 'solid' : 'regular'} fa-star"></i> 收藏
+        <button type="button" class="yte-btn ${activeMeta.starred ? 'is-starred' : ''}" data-action="toggle-star" data-mesid="${mesId}" data-swipeid="${activeSwipeId}" title="${esc(activeMeta.starred ? t('dock.unstarTitle') : t('dock.starTitle'))}">
+          <i class="fa-${activeMeta.starred ? 'solid' : 'regular'} fa-star"></i> ${esc(t('dock.starBtn'))}
         </button>
-        <button type="button" class="yte-btn" data-action="edit-note" data-mesid="${mesId}" data-swipeid="${activeSwipeId}" title="添加或修改备注">
-          <i class="fa-regular fa-pen-to-square"></i> 备注
+        <button type="button" class="yte-btn" data-action="edit-note" data-mesid="${mesId}" data-swipeid="${activeSwipeId}" title="${esc(t('dock.noteTitle'))}">
+          <i class="fa-regular fa-pen-to-square"></i> ${esc(t('common.note'))}
         </button>
-        <button type="button" class="yte-btn" data-action="soft-hide-current" data-mesid="${mesId}" data-swipeid="${activeSwipeId}" title="隐藏本条（假删除，翻页自动跳过，可在「全部 -> 已隐藏」恢复）">
-          <i class="fa-regular ${activeMeta.hidden ? 'fa-eye' : 'fa-eye-slash'}"></i> ${activeMeta.hidden ? '恢复显示' : '隐藏本条'}
+        <button type="button" class="yte-btn" data-action="soft-hide-current" data-mesid="${mesId}" data-swipeid="${activeSwipeId}" title="${esc(t('dock.hideTitle'))}">
+          <i class="fa-regular ${activeMeta.hidden ? 'fa-eye' : 'fa-eye-slash'}"></i> ${esc(activeMeta.hidden ? t('dock.restoreBtn') : t('dock.hideBtn'))}
         </button>
-        <button type="button" class="yte-btn yte-btn-primary" data-action="reroll-floor" data-mesid="${mesId}" ${isRollingThisFloor ? 'disabled' : ''} title="在本楼重 roll 一条新可能">
-          <i class="fa-solid ${isRollingThisFloor ? 'fa-spinner fa-spin' : 'fa-dice'}"></i> ${isRollingThisFloor ? '生成中…' : '重 roll'}
+        <button type="button" class="yte-btn yte-btn-primary" data-action="reroll-floor" data-mesid="${mesId}" ${isRollingThisFloor ? 'disabled' : ''} title="${esc(t('dock.rerollTitle'))}">
+          <i class="fa-solid ${isRollingThisFloor ? 'fa-spinner fa-spin' : 'fa-dice'}"></i> ${esc(isRollingThisFloor ? t('common.rolling') : t('common.reroll'))}
         </button>
       </div>
       ${noteEditorHtml}
@@ -711,9 +743,9 @@ function renderRetryBannerDom(mesId, label, attempt, maxAttempts) {
   banner.innerHTML = `
     <span class="yte-retry-banner-text">
       <i class="fa-solid fa-arrows-rotate fa-spin"></i>
-      检测到${esc(label)}，即将自动重 Roll (${attempt}/${maxAttempts})…
+      ${t('retry.bannerText', { reason: esc(label), attempt, max: maxAttempts })}
     </span>
-    <button type="button" class="yte-btn" data-yte-cancel-retry="1">取消</button>
+    <button type="button" class="yte-btn" data-yte-cancel-retry="1">${esc(t('common.cancel'))}</button>
   `;
   host.appendChild(banner);
 }
@@ -766,9 +798,10 @@ function evaluateAutoRetryForLatestFloor() {
   }
 
   const usedAttempts = Number(autoRetryState.attemptsByFloor.get(floorKey) || 0);
+  const reasonLabel = formatAutoRetryReason(check);
   if (usedAttempts >= settings.autoRetryMaxAttempts) {
     cancelPendingAutoRetry({ clearBanner: true });
-    notify(`检测到${check.label}，但本楼已连续自动重 Roll ${usedAttempts} 次，已停止重试（防多耗额度）`, 'warning');
+    notify(t('retry.maxReachedToast', { reason: reasonLabel, used: usedAttempts }), 'warning');
     return;
   }
 
@@ -776,10 +809,10 @@ function evaluateAutoRetryForLatestFloor() {
   cancelPendingAutoRetry({ clearBanner: true });
   autoRetryState.mesId = mesId;
   autoRetryState.chatId = chatId;
-  autoRetryState.pendingLabel = check.label;
+  autoRetryState.pendingLabel = reasonLabel;
   autoRetryState.pendingAttempt = nextAttempt;
   autoRetryState.pendingMax = settings.autoRetryMaxAttempts;
-  renderRetryBannerDom(mesId, check.label, nextAttempt, settings.autoRetryMaxAttempts);
+  renderRetryBannerDom(mesId, reasonLabel, nextAttempt, settings.autoRetryMaxAttempts);
 
   const failedSwipeId = Math.max(0, Number(message.swipe_id ?? 0) || 0);
   autoRetryState.timer = setTimeout(async () => {
@@ -813,11 +846,11 @@ function evaluateAutoRetryForLatestFloor() {
       decorateMessageElement(mesId);
     }
 
-    notify(`检测到${check.label}，自动重 Roll (${nextAttempt}/${liveSettings.autoRetryMaxAttempts})`, 'info');
+    notify(t('retry.triggeringToast', { reason: formatAutoRetryReason(check), attempt: nextAttempt, max: liveSettings.autoRetryMaxAttempts }), 'info');
     try {
       await triggerFreshLatestSwipe(mesId);
     } catch (err) {
-      console.warn('[重Roll助手] 自动重 Roll 触发失败:', err);
+      console.warn('[Echoes] Auto-retry trigger failed:', err);
     }
   }, settings.autoRetryDelayMs);
 }
@@ -840,7 +873,7 @@ async function rollHistoricalMessage(mesId) {
   }
 
   if (rollingMesId !== -1) {
-    notify('正在生成另一条可能，请稍候…', 'warning');
+    notify(t('roll.busy'), 'warning');
     return;
   }
 
@@ -892,7 +925,7 @@ async function rollHistoricalMessage(mesId) {
     }
 
     if (!capturedData) {
-      throw new Error('未能组装该楼层的上下文提示词');
+      throw new Error(t('roll.noPromptError'));
     }
 
     const responseOrStream = await ctx.sendGenerationRequest('swipe', capturedData);
@@ -956,7 +989,7 @@ async function rollHistoricalMessage(mesId) {
 
     finalText = String(finalText ?? '').trim();
     if (!finalText) {
-      throw new Error('未收到有效生成内容');
+      throw new Error(t('roll.emptyResponseError'));
     }
 
     if (!Array.isArray(message.swipes) || message.swipes.length === 0) {
@@ -986,14 +1019,14 @@ async function rollHistoricalMessage(mesId) {
 
     if (isLatestFloor && isHiddenFloor) {
       await setCanonicalSwipeOnMessage(mesId, newSwipeId, { keepExpanded: true });
-      notify(`已在第 #${mesId} 楼（已隐藏）重 roll 出第 #${newSwipeId + 1} 条（仍保持隐藏状态）`, 'success');
+      notify(t('roll.hiddenSuccess', { mesId, num: newSwipeId + 1 }), 'success');
     } else {
       applyInPlacePreview(mesId, newSwipeId, { expandBar: true });
-      notify(`已在第 #${mesId} 楼重 roll 出第 #${newSwipeId + 1} 条（仅预览，原路线与后续楼层均未改动）`, 'success');
+      notify(t('roll.previewSuccess', { mesId, num: newSwipeId + 1 }), 'success');
     }
   } catch (err) {
-    console.error('[重Roll助手] 历史楼层重 roll 失败:', err);
-    notify(`重 roll 失败：${err?.message || String(err)}`, 'error');
+    console.error('[Echoes] Historical floor reroll failed:', err);
+    notify(t('roll.failed', { error: err?.message || String(err) }), 'error');
   } finally {
     rollingMesId = -1;
     mesEl?.removeAttribute('data-yte-rolling');
@@ -1046,19 +1079,19 @@ async function saveRouteAAndBranchRouteB(mesId, targetSwipeId) {
       } else if (typeof ctx.openCharacterChat === 'function') {
         await ctx.openCharacterChat(branchFileName);
       }
-      notify(`已保存原路线，并从第 #${mesId} 楼的第 #${targetSwipeId + 1} 条开启新分支：「${branchFileName}」`, 'success');
+      notify(t('branch.createdFull', { mesId, num: targetSwipeId + 1, name: branchFileName }), 'success');
       return;
     }
     if (typeof bookmarksMod.branchChat === 'function') {
       const branchFileName = await bookmarksMod.branchChat(mesId, { swipeId: targetSwipeId });
       if (branchFileName) {
-        notify(`已保存原路线，并开启新分支：「${branchFileName}」`, 'success');
+        notify(t('branch.createdShort', { name: branchFileName }), 'success');
       }
       return;
     }
   } catch (err) {
-    console.error('[重Roll助手] 创建分支存档失败:', err);
-    notify(`创建分支失败：${err?.message || String(err)}`, 'error');
+    console.error('[Echoes] Create branch chat failed:', err);
+    notify(t('branch.failed', { error: err?.message || String(err) }), 'error');
   }
 }
 
@@ -1164,23 +1197,23 @@ function renderOverviewModal({ rebuildShell = false } = {}) {
 
   if (needShell || !modal.querySelector('.yte-modal-list')) {
     modal.innerHTML = `
-      <section class="yte-modal" aria-label="重Roll助手管理面板">
+      <section class="yte-modal" aria-label="${esc(t('overview.ariaLabel'))}">
         <header class="yte-modal-head">
           <h3 class="yte-modal-title"></h3>
           <div class="yte-modal-head-actions">
-            <button type="button" class="yte-btn" data-modal-action="open-favorites" title="查看当前聊天全部已收藏/备注过的楼层">
-              <i class="fa-solid fa-star"></i> 收藏总览
+            <button type="button" class="yte-btn" data-modal-action="open-favorites" title="${esc(t('overview.favTitle'))}">
+              <i class="fa-solid fa-star"></i> ${esc(t('common.favorites'))}
             </button>
-            <button type="button" class="yte-btn" data-modal-action="open-settings" title="重Roll助手设置">
-              <i class="fa-solid fa-gear"></i> 设置
+            <button type="button" class="yte-btn" data-modal-action="open-settings" title="${esc(t('overview.settingsTitle'))}">
+              <i class="fa-solid fa-gear"></i> ${esc(t('common.settings'))}
             </button>
             <button type="button" class="yte-btn yte-btn-primary yte-modal-reroll-btn" data-modal-action="reroll-floor"></button>
-            <button type="button" class="yte-modal-close" data-modal-action="close" title="关闭"><i class="fa-solid fa-xmark"></i></button>
+            <button type="button" class="yte-modal-close" data-modal-action="close" title="${esc(t('common.close'))}"><i class="fa-solid fa-xmark"></i></button>
           </div>
         </header>
         <div class="yte-modal-toolbar">
           <div class="yte-filter-tabs" role="tablist"></div>
-          <input type="search" class="yte-search-input" value="${esc(modalState.query)}" placeholder="搜索内容、序号或备注…">
+          <input type="search" class="yte-search-input" value="${esc(modalState.query)}" placeholder="${esc(t('overview.searchPlaceholder'))}">
         </div>
         <div class="yte-modal-subbar" hidden></div>
         <div class="yte-modal-list"></div>
@@ -1190,13 +1223,13 @@ function renderOverviewModal({ rebuildShell = false } = {}) {
 
   const titleEl = modal.querySelector('.yte-modal-title');
   if (titleEl) {
-    titleEl.innerHTML = `<i class="fa-solid fa-layer-group"></i> 第 #${mesId} 楼 · 全部 (${summary.total})`;
+    titleEl.innerHTML = `<i class="fa-solid fa-layer-group"></i> ${esc(t('overview.title', { mesId, total: summary.total }))}`;
   }
 
   const rerollBtn = modal.querySelector('.yte-modal-reroll-btn');
   if (rerollBtn) {
     rerollBtn.disabled = isRollingThisFloor;
-    rerollBtn.innerHTML = `<i class="fa-solid ${isRollingThisFloor ? 'fa-spinner fa-spin' : 'fa-dice'}"></i> ${isRollingThisFloor ? '生成中…' : '重 roll'}`;
+    rerollBtn.innerHTML = `<i class="fa-solid ${isRollingThisFloor ? 'fa-spinner fa-spin' : 'fa-dice'}"></i> ${esc(isRollingThisFloor ? t('common.rolling') : t('common.reroll'))}`;
   }
 
   const q = modalState.query.trim().toLowerCase();
@@ -1217,13 +1250,13 @@ function renderOverviewModal({ rebuildShell = false } = {}) {
   if (tabsEl) {
     tabsEl.innerHTML = `
       <button type="button" class="yte-filter-tab ${modalState.filter === 'visible' ? 'is-active' : ''}" data-modal-action="filter" data-filter="visible">
-        全部 (${summary.visibleCount})
+        ${esc(t('overview.tabVisible', { count: summary.visibleCount }))}
       </button>
       <button type="button" class="yte-filter-tab ${modalState.filter === 'starred' ? 'is-active' : ''}" data-modal-action="filter" data-filter="starred">
-        ★ 收藏/备注 (${starredOrNotedCount})
+        ${esc(t('overview.tabStarred', { count: starredOrNotedCount }))}
       </button>
       <button type="button" class="yte-filter-tab ${modalState.filter === 'hidden' ? 'is-active' : ''}" data-modal-action="filter" data-filter="hidden">
-        已隐藏 (${summary.hiddenCount})
+        ${esc(t('overview.tabHidden', { count: summary.hiddenCount }))}
       </button>
     `;
   }
@@ -1237,14 +1270,14 @@ function renderOverviewModal({ rebuildShell = false } = {}) {
       subbarEl.hidden = false;
       if (modalState.confirmPurgeFloorHidden && canPurgeCount > 0) {
         const skippedTip = skippedCount > 0
-          ? `（自动保留 ${skippedCount} 条当前页/收藏备注）`
+          ? t('overview.subbarSkippedTip', { count: skippedCount })
           : '';
         subbarEl.innerHTML = `
           <div class="yte-confirm-strip is-danger yte-subbar-confirm">
-            <span>确认永久删除本楼 <b>${canPurgeCount}</b> 条已隐藏分支（释放约 <b>${formatByteSize(purgePlan.reclaimBytes)}</b>，不可恢复）${skippedTip}？</span>
+            <span>${t('overview.subbarConfirm', { count: canPurgeCount, size: formatByteSize(purgePlan.reclaimBytes), skippedTip: esc(skippedTip) })}</span>
             <div class="yte-confirm-btns">
-              <button type="button" class="yte-btn yte-btn-danger" data-modal-action="confirm-purge-floor-hidden">确认永久删除</button>
-              <button type="button" class="yte-btn" data-modal-action="cancel-purge-floor-hidden">取消</button>
+              <button type="button" class="yte-btn yte-btn-danger" data-modal-action="confirm-purge-floor-hidden">${esc(t('overview.confirmDeleteBtn'))}</button>
+              <button type="button" class="yte-btn" data-modal-action="cancel-purge-floor-hidden">${esc(t('common.cancel'))}</button>
             </div>
           </div>
         `;
@@ -1252,14 +1285,14 @@ function renderOverviewModal({ rebuildShell = false } = {}) {
         modalState.confirmPurgeFloorHidden = false;
         const sizeBadge = formatByteSize(purgePlan.reclaimBytes);
         subbarEl.innerHTML = `
-          <span class="yte-modal-subbar-tip">这里相当于本楼回收站：点「恢复并查看」可找回，点「彻底清空」可物理删档释放空间（自动跳过当前页与收藏/备注）。</span>
+          <span class="yte-modal-subbar-tip">${esc(t('overview.subbarTip'))}</span>
           <div class="yte-modal-subbar-actions">
             <button type="button" class="yte-btn" data-modal-action="unhide-all">
-              <i class="fa-regular fa-eye"></i> 恢复全部 (${summary.hiddenCount})
+              <i class="fa-regular fa-eye"></i> ${esc(t('overview.unhideAllBtn', { count: summary.hiddenCount }))}
             </button>
             ${canPurgeCount > 0 ? `
-              <button type="button" class="yte-btn yte-btn-danger-ghost" data-modal-action="ask-purge-floor-hidden" title="永久删除本楼 ${canPurgeCount} 条未收藏的已隐藏分支，释放约 ${sizeBadge} 存档空间">
-                <i class="fa-regular fa-trash-can"></i> 彻底清空 (${canPurgeCount} · ${sizeBadge})
+              <button type="button" class="yte-btn yte-btn-danger-ghost" data-modal-action="ask-purge-floor-hidden" title="${esc(t('overview.purgeTitle', { count: canPurgeCount, size: sizeBadge }))}">
+                <i class="fa-regular fa-trash-can"></i> ${esc(t('overview.purgeBtn', { count: canPurgeCount, size: sizeBadge }))}
               </button>
             ` : ''}
           </div>
@@ -1274,7 +1307,7 @@ function renderOverviewModal({ rebuildShell = false } = {}) {
 
   const cardsHtml = filteredItems.length
     ? filteredItems.map(item => {
-      const { preview, charCount } = extractCleanPreview(item.text);
+      const { preview, charCount } = getLocalizedPreview(item.text);
       const isExpanded = modalState.expandedSwipeIds.has(item.index);
       const isEditingNote = modalState.editingNoteSwipeId === item.index;
       const isConfirmingCanonical = modalState.confirmMakeCanonicalSwipeId === item.index;
@@ -1286,22 +1319,22 @@ function renderOverviewModal({ rebuildShell = false } = {}) {
 
       const badges = [
         `<span class="yte-card-num">#${item.number}</span>`,
-        item.isCanonical ? `<span class="yte-badge yte-badge-canonical">当前页</span>` : '',
-        (!item.isCanonical && item.index === activeSwipeId) ? `<span class="yte-badge yte-badge-preview">仅预览</span>` : '',
+        item.isCanonical ? `<span class="yte-badge yte-badge-canonical">${esc(t('overview.badgeCanonical'))}</span>` : '',
+        (!item.isCanonical && item.index === activeSwipeId) ? `<span class="yte-badge yte-badge-preview">${esc(t('overview.badgePreview'))}</span>` : '',
         item.meta.starred ? `<span class="yte-badge yte-badge-star"><i class="fa-solid fa-star"></i></span>` : '',
-        item.meta.hidden ? `<span class="yte-badge yte-badge-hidden">已隐藏</span>` : '',
-        `<span class="yte-card-chars">${charCount} 字</span>`,
+        item.meta.hidden ? `<span class="yte-badge yte-badge-hidden">${esc(t('overview.badgeHidden'))}</span>` : '',
+        `<span class="yte-card-chars">${esc(t('common.charCount', { count: charCount }))}</span>`,
       ].filter(Boolean).join('');
 
       const noteBanner = item.meta.note && !isEditingNote
-        ? `<div class="yte-card-note" data-modal-action="start-edit-note" data-swipeid="${item.index}" title="点击修改备注"><i class="fa-solid fa-tag"></i> <span>${esc(item.meta.note)}</span></div>`
+        ? `<div class="yte-card-note" data-modal-action="start-edit-note" data-swipeid="${item.index}" title="${esc(t('dock.noteEditTitle'))}"><i class="fa-solid fa-tag"></i> <span>${esc(item.meta.note)}</span></div>`
         : '';
 
       const noteInputRow = isEditingNote
         ? `<div class="yte-note-inline yte-card-note-editor">
-             <input type="text" class="yte-modal-note-input" data-swipeid="${item.index}" value="${esc(item.meta.note)}" placeholder="给 #${item.number} 加备注（如：超甜/修罗场/备选路线B）…" maxlength="80">
-             <button type="button" class="yte-btn yte-btn-primary" data-modal-action="save-note" data-swipeid="${item.index}">保存</button>
-             <button type="button" class="yte-btn" data-modal-action="cancel-note">取消</button>
+             <input type="text" class="yte-modal-note-input" data-swipeid="${item.index}" value="${esc(item.meta.note)}" placeholder="${esc(t('dock.notePlaceholder', { num: item.number }))}" maxlength="80">
+             <button type="button" class="yte-btn yte-btn-primary" data-modal-action="save-note" data-swipeid="${item.index}">${esc(t('common.save'))}</button>
+             <button type="button" class="yte-btn" data-modal-action="cancel-note">${esc(t('common.cancel'))}</button>
            </div>`
         : '';
 
@@ -1311,18 +1344,18 @@ function renderOverviewModal({ rebuildShell = false } = {}) {
 
       const confirmRow = isConfirmingCanonical
         ? `<div class="yte-confirm-strip">
-             <span>将 <b>#${item.number}</b> 替为本楼当前页？（原 #${summary.canonicalSwipeId + 1} 仍会保留）</span>
+             <span>${t('overview.confirmCanonical', { num: item.number, canonical: summary.canonicalSwipeId + 1 })}</span>
              <div class="yte-confirm-btns">
-               <button type="button" class="yte-btn yte-btn-primary" data-modal-action="confirm-make-canonical" data-swipeid="${item.index}">确认</button>
-               <button type="button" class="yte-btn" data-modal-action="cancel-make-canonical">取消</button>
+               <button type="button" class="yte-btn yte-btn-primary" data-modal-action="confirm-make-canonical" data-swipeid="${item.index}">${esc(t('common.confirm'))}</button>
+               <button type="button" class="yte-btn" data-modal-action="cancel-make-canonical">${esc(t('common.cancel'))}</button>
              </div>
            </div>`
         : (isConfirmingDelete && canPermanentDeleteSingle
           ? `<div class="yte-confirm-strip is-danger">
-               <span>确认永久删除 <b>#${item.number}</b>（约 ${formatByteSize(estimateSwipeBytes(message, item.index))}）？删除后将从存档彻底移除且不可撤销${item.meta.starred || item.meta.note ? '（注意：该条带有收藏或备注）' : ''}。</span>
+               <span>${t('overview.confirmDeleteSingle', { num: item.number, size: formatByteSize(estimateSwipeBytes(message, item.index)), protectedNote: item.meta.starred || item.meta.note ? esc(t('overview.confirmDeleteSingleProtected')) : '' })}</span>
                <div class="yte-confirm-btns">
-                 <button type="button" class="yte-btn yte-btn-danger" data-modal-action="confirm-delete-swipe" data-swipeid="${item.index}">确认永久删除</button>
-                 <button type="button" class="yte-btn" data-modal-action="cancel-delete-swipe">取消</button>
+                 <button type="button" class="yte-btn yte-btn-danger" data-modal-action="confirm-delete-swipe" data-swipeid="${item.index}">${esc(t('overview.confirmDeleteBtn'))}</button>
+                 <button type="button" class="yte-btn" data-modal-action="cancel-delete-swipe">${esc(t('common.cancel'))}</button>
                </div>
              </div>`
           : '');
@@ -1332,17 +1365,17 @@ function renderOverviewModal({ rebuildShell = false } = {}) {
           <header class="yte-card-head">
             <div class="yte-card-badges">${badges}</div>
             <div class="yte-card-tools">
-              <button type="button" class="yte-btn ${item.meta.starred ? 'is-starred' : ''}" data-modal-action="toggle-star" data-swipeid="${item.index}" title="${item.meta.starred ? '取消收藏' : '收藏'}">
+              <button type="button" class="yte-btn ${item.meta.starred ? 'is-starred' : ''}" data-modal-action="toggle-star" data-swipeid="${item.index}" title="${esc(item.meta.starred ? t('dock.unstarTitle') : t('dock.starTitle'))}">
                 <i class="fa-${item.meta.starred ? 'solid' : 'regular'} fa-star"></i>
               </button>
-              <button type="button" class="yte-btn" data-modal-action="start-edit-note" data-swipeid="${item.index}" title="备注">
-                <i class="fa-regular fa-pen-to-square"></i> 备注
+              <button type="button" class="yte-btn" data-modal-action="start-edit-note" data-swipeid="${item.index}" title="${esc(t('common.note'))}">
+                <i class="fa-regular fa-pen-to-square"></i> ${esc(t('common.note'))}
               </button>
-              <button type="button" class="yte-btn" data-modal-action="toggle-hide" data-swipeid="${item.index}" title="${item.meta.hidden ? '恢复显示' : '隐藏本条'}">
-                <i class="fa-regular ${item.meta.hidden ? 'fa-eye' : 'fa-eye-slash'}"></i> ${item.meta.hidden ? '恢复' : '隐藏'}
+              <button type="button" class="yte-btn" data-modal-action="toggle-hide" data-swipeid="${item.index}" title="${esc(item.meta.hidden ? t('overview.restoreTitle') : t('overview.hideTitle'))}">
+                <i class="fa-regular ${item.meta.hidden ? 'fa-eye' : 'fa-eye-slash'}"></i> ${esc(item.meta.hidden ? t('common.restore') : t('common.hide'))}
               </button>
-              <button type="button" class="yte-btn" data-modal-action="copy-text" data-swipeid="${item.index}" title="复制全文">
-                <i class="fa-regular fa-copy"></i> 复制
+              <button type="button" class="yte-btn" data-modal-action="copy-text" data-swipeid="${item.index}" title="${esc(t('overview.copyTitle'))}">
+                <i class="fa-regular fa-copy"></i> ${esc(t('common.copy'))}
               </button>
             </div>
           </header>
@@ -1352,24 +1385,24 @@ function renderOverviewModal({ rebuildShell = false } = {}) {
           ${confirmRow}
           <footer class="yte-card-foot">
             <button type="button" class="yte-btn" data-modal-action="toggle-expand" data-swipeid="${item.index}">
-              <i class="fa-solid fa-chevron-${isExpanded ? 'up' : 'down'}"></i> ${isExpanded ? '收起' : '展开'}
+              <i class="fa-solid fa-chevron-${isExpanded ? 'up' : 'down'}"></i> ${esc(isExpanded ? t('common.collapse') : t('common.expand'))}
             </button>
             <button type="button" class="yte-btn yte-btn-primary" data-modal-action="preview-in-floor" data-swipeid="${item.index}">
-              <i class="fa-regular fa-eye"></i> ${item.meta.hidden ? '恢复并查看' : '查看'}
+              <i class="fa-regular fa-eye"></i> ${esc(item.meta.hidden ? t('overview.restoreAndViewBtn') : t('overview.viewBtn'))}
             </button>
             ${!isLatestMessage ? `
-              <button type="button" class="yte-btn" data-modal-action="branch-from-echo" data-swipeid="${item.index}" title="保留原路线存档，并以 #${item.number} 为起点开启新分支">
-                <i class="fa-solid fa-code-branch"></i> 保存并开启新分支
+              <button type="button" class="yte-btn" data-modal-action="branch-from-echo" data-swipeid="${item.index}" title="${esc(t('overview.branchTitle', { num: item.number }))}">
+                <i class="fa-solid fa-code-branch"></i> ${esc(t('dock.branchBtn'))}
               </button>
             ` : ''}
             ${!isLatestMessage && !item.isCanonical ? `
-              <button type="button" class="yte-btn" data-modal-action="ask-make-canonical" data-swipeid="${item.index}" title="将 #${item.number} 替为本楼当前页">
-                <i class="fa-solid fa-thumbtack"></i> 替为当前页
+              <button type="button" class="yte-btn" data-modal-action="ask-make-canonical" data-swipeid="${item.index}" title="${esc(t('overview.makeCanonicalTitle', { num: item.number }))}">
+                <i class="fa-solid fa-thumbtack"></i> ${esc(t('overview.makeCanonicalBtn'))}
               </button>
             ` : ''}
             ${canPermanentDeleteSingle ? `
-              <button type="button" class="yte-btn yte-btn-danger-ghost" data-modal-action="ask-delete-swipe" data-swipeid="${item.index}" title="永久删除 #${item.number} 并释放存档空间（不可撤销）">
-                <i class="fa-regular fa-trash-can"></i> 永久删除
+              <button type="button" class="yte-btn yte-btn-danger-ghost" data-modal-action="ask-delete-swipe" data-swipeid="${item.index}" title="${esc(t('overview.deleteTitle', { num: item.number }))}">
+                <i class="fa-regular fa-trash-can"></i> ${esc(t('overview.deleteBtn'))}
               </button>
             ` : ''}
           </footer>
@@ -1378,7 +1411,7 @@ function renderOverviewModal({ rebuildShell = false } = {}) {
     }).join('')
     : `<div class="yte-empty">
          <i class="fa-regular fa-folder-open"></i>
-         <p>${modalState.filter === 'hidden' ? '暂无已隐藏条目' : modalState.filter === 'starred' ? '暂无收藏或备注条目' : '没有匹配的条目'}</p>
+         <p>${esc(modalState.filter === 'hidden' ? t('overview.emptyHidden') : modalState.filter === 'starred' ? t('overview.emptyStarred') : t('overview.emptyDefault'))}</p>
        </div>`;
 
   const listEl = modal.querySelector('.yte-modal-list');
@@ -1517,7 +1550,7 @@ async function onModalClick(event) {
       modalState.filter = 'visible';
       decorateMessageElement(mesId);
       renderOverviewModal();
-      notify(`已恢复本楼全部 ${restored} 条隐藏可能`, 'success');
+      notify(t('toast.unhideAllDone', { count: restored }), 'success');
     }
     return;
   }
@@ -1542,7 +1575,7 @@ async function onModalClick(event) {
   }
   if (action === 'confirm-delete-swipe') {
     if (rollingMesId !== -1 || autoRetryState.isGenerating) {
-      notify('正在生成回复中，请等本轮完成后再删除分支', 'warning');
+      notify(t('toast.generatingCannotDelete'), 'warning');
       return;
     }
     modalState.confirmDeleteSwipeId = -1;
@@ -1550,8 +1583,8 @@ async function onModalClick(event) {
     if (!res.ok) {
       notify(
         res.reason === 'canonical_protected'
-          ? '当前页正在生效中，不能直接永久删除（请先切换到其他条再删）'
-          : '本楼仅剩最后 1 条分支，无法继续删除',
+          ? t('toast.canonicalProtected')
+          : t('toast.cannotDeleteLast'),
         'warning',
       );
       renderOverviewModal();
@@ -1566,7 +1599,7 @@ async function onModalClick(event) {
     decorateMessageElement(mesId);
     renderOverviewModal();
     if (favoritesModalState.open) renderFavoritesOverviewModal({ rebuildShell: false });
-    notify(`已永久删除第 #${swipeId + 1} 条分支（释放约 ${formatByteSize(res.reclaimBytes)}）`, 'success');
+    notify(t('toast.deleteSingleDone', { num: swipeId + 1, size: formatByteSize(res.reclaimBytes) }), 'success');
     return;
   }
   if (action === 'ask-purge-floor-hidden') {
@@ -1583,20 +1616,20 @@ async function onModalClick(event) {
   }
   if (action === 'confirm-purge-floor-hidden') {
     if (rollingMesId !== -1 || autoRetryState.isGenerating) {
-      notify('正在生成回复中，请等本轮完成后再清理分支', 'warning');
+      notify(t('toast.generatingCannotPurge'), 'warning');
       return;
     }
     modalState.confirmPurgeFloorHidden = false;
     const plan = getMessagePurgeableHiddenSwipes(message);
     if (!plan.purgeableIndices.length) {
       renderOverviewModal();
-      notify('没有可永久清理的普通已隐藏分支', 'info');
+      notify(t('toast.nothingToPurge'), 'info');
       return;
     }
     const res = permanentlyDeleteSwipes(message, plan.purgeableIndices, { allowCanonical: false });
     if (!res.ok || res.deletedCount === 0) {
       renderOverviewModal();
-      notify('未能清理隐藏分支，请稍后重试', 'warning');
+      notify(t('toast.purgeFailed'), 'warning');
       return;
     }
     if (ctx.chatMetadata && typeof ctx.chatMetadata === 'object') {
@@ -1608,7 +1641,7 @@ async function onModalClick(event) {
     decorateMessageElement(mesId);
     renderOverviewModal();
     if (favoritesModalState.open) renderFavoritesOverviewModal({ rebuildShell: false });
-    notify(`已彻底清空本楼 ${res.deletedCount} 条隐藏分支，释放约 ${formatByteSize(res.reclaimBytes)}`, 'success');
+    notify(t('toast.purgeFloorDone', { count: res.deletedCount, size: formatByteSize(res.reclaimBytes) }), 'success');
     return;
   }
   if (action === 'reroll-floor') {
@@ -1669,7 +1702,7 @@ async function onModalClick(event) {
     persistChatQuietly();
     decorateMessageElement(mesId);
     renderOverviewModal();
-    notify(nextHidden ? `已隐藏第 #${swipeId + 1} 条可能（可在「已隐藏」标签随时恢复）` : `已恢复显示第 #${swipeId + 1} 条可能`);
+    notify(nextHidden ? t('toast.hideDone', { num: swipeId + 1 }) : t('toast.restoreDone', { num: swipeId + 1 }));
     return;
   }
   if (action === 'soft-hide-active') {
@@ -1680,7 +1713,7 @@ async function onModalClick(event) {
       persistChatQuietly();
       decorateMessageElement(mesId);
       renderOverviewModal();
-      notify(`已恢复显示第 #${swipeId + 1} 条可能`);
+      notify(t('toast.restoreDone', { num: swipeId + 1 }));
       return;
     }
     setSwipeMeta(message, swipeId, { hidden: true });
@@ -1694,18 +1727,18 @@ async function onModalClick(event) {
         applyInPlacePreview(mesId, nextVisible, { expandBar: true });
       }
       renderOverviewModal();
-      notify(`已隐藏第 #${swipeId + 1} 条可能，已自动切至第 #${nextVisible + 1} 条`);
+      notify(t('toast.hideAndSwitchDone', { num: swipeId + 1, next: nextVisible + 1 }));
     } else {
       decorateMessageElement(mesId);
       renderOverviewModal();
-      notify(`已隐藏第 #${swipeId + 1} 条可能`);
+      notify(t('toast.hideShortDone', { num: swipeId + 1 }));
     }
     return;
   }
   if (action === 'copy-text') {
     const swipes = getMessageSwipes(message);
     const ok = await copyTextWithFallback(swipes[swipeId] ?? '');
-    notify(ok ? `已复制第 #${swipeId + 1} 条正文` : '复制失败，请手动选中复制', ok ? 'success' : 'warning');
+    notify(ok ? t('toast.copyDone', { num: swipeId + 1 }) : t('toast.copyFailed'), ok ? 'success' : 'warning');
     return;
   }
   if (action === 'preview-in-floor') {
@@ -1722,7 +1755,7 @@ async function onModalClick(event) {
       applyInPlacePreview(mesId, swipeId, { expandBar: true });
     }
     if (wasHidden) {
-      notify(`已恢复显示并切换至第 #${swipeId + 1} 条可能`, 'success');
+      notify(t('toast.restoreAndViewDone', { num: swipeId + 1 }), 'success');
     }
     const mesEl = document.querySelector(`#chat .mes[mesid="${mesId}"]`);
     mesEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -1747,7 +1780,7 @@ async function onModalClick(event) {
     modalState.confirmMakeCanonicalSwipeId = -1;
     await setCanonicalSwipeOnMessage(mesId, swipeId, { keepExpanded: true });
     renderOverviewModal();
-    notify(`已将第 #${swipeId + 1} 条设为第 #${mesId} 楼的当前生效路线（AI 将读取此段）`, 'success');
+    notify(t('toast.makeCanonicalDone', { num: swipeId + 1, mesId }), 'success');
   }
 }
 
@@ -1871,13 +1904,13 @@ async function jumpToFloorAndSwipe(mesId, swipeId) {
   const chat = ctx?.chat;
   const message = chat?.[mesId];
   if (!ctx || !Array.isArray(chat) || !message) {
-    notify('未找到目标楼层，可能已切换对话', 'warning');
+    notify(t('toast.floorNotFound'), 'warning');
     return;
   }
 
   const mesEl = await ensureFloorInDom(mesId);
   if (!mesEl) {
-    notify(`第 #${mesId} 楼尚未加载进当前聊天视图，请先点击聊天气泡顶部的「显示更多消息」后再跳转`, 'warning');
+    notify(t('toast.floorNotLoaded', { mesId }), 'warning');
     return;
   }
 
@@ -1909,7 +1942,7 @@ async function jumpToFloorAndSwipe(mesId, swipeId) {
   }, 180);
 
   if (wasHiddenSwipe) {
-    notify(`已跳转至第 #${mesId} 楼并恢复显示第 #${swipeId + 1} 条`, 'success');
+    notify(t('toast.jumpAndRestored', { mesId, num: swipeId + 1 }), 'success');
   }
 }
 
@@ -1931,7 +1964,7 @@ function closeFavoritesOverviewModal() {
 function openFavoritesOverviewModal({ initialFilter = 'all' } = {}) {
   const ctx = getCtx();
   if (!Array.isArray(ctx?.chat) || ctx.chat.length <= 1) {
-    notify('请先进入一段角色对话再查看收藏总览', 'info');
+    notify(t('toast.openChatFirst'), 'info');
     return;
   }
 
@@ -1955,28 +1988,28 @@ function renderFavoriteItemCard(item, { chat, inFloorGroup = false } = {}) {
   const isExpanded = favoritesModalState.expandedKeys.has(itemKey);
   const isEditingNote = favoritesModalState.editingNoteKey === itemKey;
   const isHighlighted = favoritesModalState.highlightKey === itemKey;
-  const { preview, charCount } = extractCleanPreview(item.text);
+  const { preview, charCount } = getLocalizedPreview(item.text);
   const message = chat[item.mesId];
 
   const badges = [
-    !inFloorGroup ? `<span class="yte-fav-floor-chip">#${item.mesId} 楼</span>` : '',
-    `<span class="yte-card-num">第 #${item.number}/${item.total} 条</span>`,
-    !inFloorGroup && item.isHiddenFloor ? `<span class="yte-badge yte-badge-hidden">已隐藏楼层</span>` : '',
-    item.isCanonical ? `<span class="yte-badge yte-badge-canonical">当前页</span>` : '',
+    !inFloorGroup ? `<span class="yte-fav-floor-chip">${esc(t('favorites.floorChip', { mesId: item.mesId }))}</span>` : '',
+    `<span class="yte-card-num">${esc(t('favorites.swipeNum', { num: item.number, total: item.total }))}</span>`,
+    !inFloorGroup && item.isHiddenFloor ? `<span class="yte-badge yte-badge-hidden">${esc(t('dock.hiddenFloorTag'))}</span>` : '',
+    item.isCanonical ? `<span class="yte-badge yte-badge-canonical">${esc(t('overview.badgeCanonical'))}</span>` : '',
     item.starred ? `<span class="yte-badge yte-badge-star"><i class="fa-solid fa-star"></i></span>` : '',
-    item.isHiddenSwipe ? `<span class="yte-badge yte-badge-hidden">已隐藏条目</span>` : '',
-    `<span class="yte-card-chars">${charCount} 字</span>`,
+    item.isHiddenSwipe ? `<span class="yte-badge yte-badge-hidden">${esc(t('favorites.badgeHiddenSwipe'))}</span>` : '',
+    `<span class="yte-card-chars">${esc(t('common.charCount', { count: charCount }))}</span>`,
   ].filter(Boolean).join('');
 
   const noteBanner = item.note && !isEditingNote
-    ? `<div class="yte-card-note yte-fav-note" data-fav-action="start-edit-note" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}" title="点击修改备注"><i class="fa-solid fa-tag"></i> <span>${esc(item.note)}</span></div>`
+    ? `<div class="yte-card-note yte-fav-note" data-fav-action="start-edit-note" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}" title="${esc(t('dock.noteEditTitle'))}"><i class="fa-solid fa-tag"></i> <span>${esc(item.note)}</span></div>`
     : '';
 
   const noteInputRow = isEditingNote
     ? `<div class="yte-note-inline yte-card-note-editor">
-         <input type="text" class="yte-modal-note-input" data-fav-note-key="${esc(itemKey)}" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}" value="${esc(item.note)}" placeholder="给 #${item.mesId}楼·#${item.number} 加备注（如：甜线/番外/修罗场）…" maxlength="80">
-         <button type="button" class="yte-btn yte-btn-primary" data-fav-action="save-note" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}">保存</button>
-         <button type="button" class="yte-btn" data-fav-action="cancel-note">取消</button>
+         <input type="text" class="yte-modal-note-input" data-fav-note-key="${esc(itemKey)}" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}" value="${esc(item.note)}" placeholder="${esc(t('favorites.notePlaceholder', { mesId: item.mesId, num: item.number }))}" maxlength="80">
+         <button type="button" class="yte-btn yte-btn-primary" data-fav-action="save-note" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}">${esc(t('common.save'))}</button>
+         <button type="button" class="yte-btn" data-fav-action="cancel-note">${esc(t('common.cancel'))}</button>
        </div>`
     : '';
 
@@ -1989,14 +2022,14 @@ function renderFavoriteItemCard(item, { chat, inFloorGroup = false } = {}) {
       <header class="yte-card-head">
         <div class="yte-card-badges">${badges}</div>
         <div class="yte-card-tools">
-          <button type="button" class="yte-btn ${item.starred ? 'is-starred' : ''}" data-fav-action="toggle-star" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}" title="${item.starred ? '取消收藏' : '标星收藏'}">
+          <button type="button" class="yte-btn ${item.starred ? 'is-starred' : ''}" data-fav-action="toggle-star" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}" title="${esc(item.starred ? t('dock.unstarTitle') : t('dock.starTitle'))}">
             <i class="fa-${item.starred ? 'solid' : 'regular'} fa-star"></i>
           </button>
-          <button type="button" class="yte-btn" data-fav-action="start-edit-note" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}" title="写或改备注">
-            <i class="fa-regular fa-pen-to-square"></i> 备注
+          <button type="button" class="yte-btn" data-fav-action="start-edit-note" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}" title="${esc(t('favorites.editNoteTitle'))}">
+            <i class="fa-regular fa-pen-to-square"></i> ${esc(t('common.note'))}
           </button>
-          <button type="button" class="yte-btn" data-fav-action="copy-text" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}" title="复制全文">
-            <i class="fa-regular fa-copy"></i> 复制
+          <button type="button" class="yte-btn" data-fav-action="copy-text" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}" title="${esc(t('overview.copyTitle'))}">
+            <i class="fa-regular fa-copy"></i> ${esc(t('common.copy'))}
           </button>
         </div>
       </header>
@@ -2004,15 +2037,15 @@ function renderFavoriteItemCard(item, { chat, inFloorGroup = false } = {}) {
       ${noteInputRow}
       <div class="yte-card-body">${bodyHtml}</div>
       <footer class="yte-card-foot">
-        <button type="button" class="yte-btn yte-btn-primary" data-fav-action="jump-to-fav" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}" title="直接滚动定位到第 #${item.mesId} 楼并显示第 #${item.number} 条">
-          <i class="fa-solid fa-location-arrow"></i> 跳转查看
+        <button type="button" class="yte-btn yte-btn-primary" data-fav-action="jump-to-fav" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}" title="${esc(t('favorites.jumpTitle', { mesId: item.mesId, num: item.number }))}">
+          <i class="fa-solid fa-location-arrow"></i> ${esc(t('favorites.jumpBtn'))}
         </button>
         <button type="button" class="yte-btn" data-fav-action="toggle-expand" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}">
-          <i class="fa-solid fa-chevron-${isExpanded ? 'up' : 'down'}"></i> ${isExpanded ? '收起' : '展开'}
+          <i class="fa-solid fa-chevron-${isExpanded ? 'up' : 'down'}"></i> ${esc(isExpanded ? t('common.collapse') : t('common.expand'))}
         </button>
         ${!inFloorGroup ? `
-          <button type="button" class="yte-btn" data-fav-action="open-floor-overview" data-mesid="${item.mesId}" title="查看第 #${item.mesId} 楼全部 ${item.total} 条可能">
-            <i class="fa-solid fa-layer-group"></i> 本楼全部 (${item.total})
+          <button type="button" class="yte-btn" data-fav-action="open-floor-overview" data-mesid="${item.mesId}" title="${esc(t('favorites.floorAllTitle', { mesId: item.mesId, total: item.total }))}">
+            <i class="fa-solid fa-layer-group"></i> ${esc(t('favorites.floorAllBtn', { total: item.total }))}
           </button>
         ` : ''}
       </footer>
@@ -2064,16 +2097,16 @@ function renderFavoritesOverviewModal({ rebuildShell = false } = {}) {
 
   if (needShell || !modal.querySelector('.yte-modal-list') || !modal.querySelector('.yte-fav-organize-bar')) {
     modal.innerHTML = `
-      <section class="yte-modal yte-fav-modal" aria-label="收藏总览">
+      <section class="yte-modal yte-fav-modal" aria-label="${esc(t('favorites.ariaLabel'))}">
         <header class="yte-modal-head">
           <h3 class="yte-modal-title"></h3>
           <div class="yte-modal-head-actions">
-            <button type="button" class="yte-modal-close" data-fav-action="close" title="关闭"><i class="fa-solid fa-xmark"></i></button>
+            <button type="button" class="yte-modal-close" data-fav-action="close" title="${esc(t('common.close'))}"><i class="fa-solid fa-xmark"></i></button>
           </div>
         </header>
         <div class="yte-modal-toolbar">
           <div class="yte-filter-tabs" role="tablist"></div>
-          <input type="search" class="yte-search-input" value="${esc(favoritesModalState.query)}" placeholder="搜索楼层号、备注或正文关键词…">
+          <input type="search" class="yte-search-input" value="${esc(favoritesModalState.query)}" placeholder="${esc(t('favorites.searchPlaceholder'))}">
           <div class="yte-fav-organize-bar"></div>
         </div>
         <div class="yte-modal-list"></div>
@@ -2083,25 +2116,25 @@ function renderFavoritesOverviewModal({ rebuildShell = false } = {}) {
 
   const titleEl = modal.querySelector('.yte-modal-title');
   if (titleEl) {
-    const floorTip = favData.floorCount > 0 ? `<small class="yte-ver-tag">共 ${favData.floorCount} 个楼层</small>` : '';
-    titleEl.innerHTML = `<i class="fa-solid fa-star"></i> 收藏总览 (${favData.totalCount}) ${floorTip}`;
+    const floorTip = favData.floorCount > 0 ? `<small class="yte-ver-tag">${esc(t('favorites.floorCountTag', { count: favData.floorCount }))}</small>` : '';
+    titleEl.innerHTML = `<i class="fa-solid fa-star"></i> ${esc(t('favorites.title', { total: favData.totalCount }))} ${floorTip}`;
   }
 
   const tabsEl = modal.querySelector('.yte-filter-tabs');
   if (tabsEl) {
     tabsEl.innerHTML = `
       <button type="button" class="yte-filter-tab ${favoritesModalState.filter === 'all' ? 'is-active' : ''}" data-fav-action="filter" data-filter="all">
-        全部 (${favData.totalCount})
+        ${esc(t('favorites.tabAll', { count: favData.totalCount }))}
       </button>
       <button type="button" class="yte-filter-tab ${favoritesModalState.filter === 'starred' ? 'is-active' : ''}" data-fav-action="filter" data-filter="starred">
-        ★ 仅星标 (${favData.starredCount})
+        ${esc(t('favorites.tabStarred', { count: favData.starredCount }))}
       </button>
       <button type="button" class="yte-filter-tab ${favoritesModalState.filter === 'noted' ? 'is-active' : ''}" data-fav-action="filter" data-filter="noted">
-        含备注 (${favData.notedCount})
+        ${esc(t('favorites.tabNoted', { count: favData.notedCount }))}
       </button>
       ${favData.hiddenFloorCount > 0 ? `
         <button type="button" class="yte-filter-tab ${favoritesModalState.filter === 'hidden-floor' ? 'is-active' : ''}" data-fav-action="filter" data-filter="hidden-floor">
-          隐藏楼层 (${favData.hiddenFloorCount})
+          ${esc(t('favorites.tabHiddenFloor', { count: favData.hiddenFloorCount }))}
         </button>
       ` : ''}
     `;
@@ -2121,22 +2154,22 @@ function renderFavoritesOverviewModal({ rebuildShell = false } = {}) {
   const orgBarEl = modal.querySelector('.yte-fav-organize-bar');
   if (orgBarEl) {
     orgBarEl.innerHTML = `
-      <div class="yte-fav-seg" role="group" aria-label="收藏视图模式">
-        <button type="button" class="yte-fav-seg-btn ${viewMode === 'grouped' ? 'is-active' : ''}" data-fav-action="set-view" data-view="grouped" title="把同一楼层的收藏合并折叠，一屏浏览多个楼层">
-          <i class="fa-solid fa-folder-tree"></i> 按楼层合并
+      <div class="yte-fav-seg" role="group" aria-label="${esc(t('favorites.viewGroupAria'))}">
+        <button type="button" class="yte-fav-seg-btn ${viewMode === 'grouped' ? 'is-active' : ''}" data-fav-action="set-view" data-view="grouped" title="${esc(t('favorites.viewGroupedTitle'))}">
+          <i class="fa-solid fa-folder-tree"></i> ${esc(t('favorites.viewGrouped'))}
         </button>
-        <button type="button" class="yte-fav-seg-btn ${viewMode === 'flat' ? 'is-active' : ''}" data-fav-action="set-view" data-view="flat" title="逐条平铺显示所有收藏">
-          <i class="fa-solid fa-list"></i> 平铺
+        <button type="button" class="yte-fav-seg-btn ${viewMode === 'flat' ? 'is-active' : ''}" data-fav-action="set-view" data-view="flat" title="${esc(t('favorites.viewFlatTitle'))}">
+          <i class="fa-solid fa-list"></i> ${esc(t('favorites.viewFlat'))}
         </button>
       </div>
-      <button type="button" class="yte-btn yte-fav-org-btn" data-fav-action="toggle-sort" title="切换楼层顺序（按最新楼层在前 / 从旧到新）">
+      <button type="button" class="yte-btn yte-fav-org-btn" data-fav-action="toggle-sort" title="${esc(t('favorites.sortTitle'))}">
         <i class="fa-solid ${sortOrder === 'desc' ? 'fa-arrow-down-9-1' : 'fa-arrow-up-1-9'}"></i>
-        ${sortOrder === 'desc' ? '最新在前' : '从旧到新'}
+        ${esc(sortOrder === 'desc' ? t('favorites.sortDesc') : t('favorites.sortAsc'))}
       </button>
       ${viewMode === 'grouped' && groups.length > 0 && !hasSearch ? `
-        <button type="button" class="yte-btn yte-fav-org-btn" data-fav-action="toggle-all-floors" title="${allGroupsExpanded ? '一键折叠全部楼层组' : '一键展开全部楼层组'}">
+        <button type="button" class="yte-btn yte-fav-org-btn" data-fav-action="toggle-all-floors" title="${esc(allGroupsExpanded ? t('favorites.collapseAllTitle') : t('favorites.expandAllTitle'))}">
           <i class="fa-solid ${allGroupsExpanded ? 'fa-compress' : 'fa-expand'}"></i>
-          ${allGroupsExpanded ? '全收' : '全展'}
+          ${esc(allGroupsExpanded ? t('favorites.collapseAll') : t('favorites.expandAll'))}
         </button>
       ` : ''}
     `;
@@ -2149,11 +2182,11 @@ function renderFavoritesOverviewModal({ rebuildShell = false } = {}) {
     listEl.innerHTML = `
       <div class="yte-empty">
         <i class="fa-regular fa-star"></i>
-        <p>${favData.totalCount === 0
-          ? '当前对话还没有标星收藏或添加备注的楼层'
-          : '没有符合当前筛选或关键词的收藏记录'}</p>
+        <p>${esc(favData.totalCount === 0
+          ? t('favorites.emptyNone')
+          : t('favorites.emptyFiltered'))}</p>
         ${favData.totalCount === 0
-          ? '<p class="yte-empty-sub">点击任意楼层右下角页码（如 1/3）展开工具栏，点「★ 收藏」或「备注」后就会自动收录到这里。</p>'
+          ? `<p class="yte-empty-sub">${esc(t('favorites.emptyNoneSub'))}</p>`
           : ''}
       </div>
     `;
@@ -2170,8 +2203,8 @@ function renderFavoritesOverviewModal({ rebuildShell = false } = {}) {
 
   listEl.innerHTML = groups.map(group => {
     const floorOpen = isFavoritesFloorExpanded(group.mesId, { hasSearch });
-    const countLabel = `已收 ${group.items.length} 条`;
-    const totalLabel = group.total > 0 ? `/ 共 ${group.total} 条` : '';
+    const countLabel = t('favorites.groupCount', { count: group.items.length });
+    const totalLabel = group.total > 0 ? t('favorites.groupTotal', { total: group.total }) : '';
     const chipsHtml = !floorOpen
       ? `<div class="yte-fav-group-chips">
           ${group.items.map(item => {
@@ -2179,7 +2212,7 @@ function renderFavoritesOverviewModal({ rebuildShell = false } = {}) {
               ? (item.note.length > 14 ? `${item.note.slice(0, 14)}…` : item.note)
               : '';
             return `
-              <button type="button" class="yte-fav-chip-btn ${item.isCanonical ? 'is-canonical' : ''}" data-fav-action="open-floor-item" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}" title="展开第 #${item.mesId} 楼并定位到第 #${item.number} 条">
+              <button type="button" class="yte-fav-chip-btn ${item.isCanonical ? 'is-canonical' : ''}" data-fav-action="open-floor-item" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}" title="${esc(t('favorites.chipOpenTitle', { mesId: item.mesId, num: item.number }))}">
                 ${item.starred ? '<i class="fa-solid fa-star yte-fav-chip-star"></i>' : '<i class="fa-solid fa-tag yte-fav-chip-tag"></i>'}
                 <span>#${item.number}</span>
                 ${shortNote ? `<span class="yte-fav-chip-note">${esc(shortNote)}</span>` : ''}
@@ -2200,13 +2233,13 @@ function renderFavoritesOverviewModal({ rebuildShell = false } = {}) {
         <header class="yte-fav-group-head">
           <button type="button" class="yte-fav-group-toggle" data-fav-action="toggle-floor" data-mesid="${group.mesId}" aria-expanded="${floorOpen ? 'true' : 'false'}">
             <i class="fa-solid fa-chevron-${floorOpen ? 'down' : 'right'} yte-fav-group-caret"></i>
-            <span class="yte-fav-floor-chip">#${group.mesId} 楼</span>
-            <span class="yte-fav-group-count">${countLabel}</span>
-            ${totalLabel ? `<span class="yte-fav-group-total">${totalLabel}</span>` : ''}
-            ${group.isHiddenFloor ? '<span class="yte-badge yte-badge-hidden">已隐藏楼层</span>' : ''}
+            <span class="yte-fav-floor-chip">${esc(t('favorites.floorChip', { mesId: group.mesId }))}</span>
+            <span class="yte-fav-group-count">${esc(countLabel)}</span>
+            ${totalLabel ? `<span class="yte-fav-group-total">${esc(totalLabel)}</span>` : ''}
+            ${group.isHiddenFloor ? `<span class="yte-badge yte-badge-hidden">${esc(t('dock.hiddenFloorTag'))}</span>` : ''}
           </button>
-          <button type="button" class="yte-btn yte-fav-group-all-btn" data-fav-action="open-floor-overview" data-mesid="${group.mesId}" title="查看第 #${group.mesId} 楼全部 ${group.total} 条可能">
-            <i class="fa-solid fa-layer-group"></i> 本楼 (${group.total})
+          <button type="button" class="yte-btn yte-fav-group-all-btn" data-fav-action="open-floor-overview" data-mesid="${group.mesId}" title="${esc(t('favorites.floorAllTitle', { mesId: group.mesId, total: group.total }))}">
+            <i class="fa-solid fa-layer-group"></i> ${esc(t('favorites.groupAllBtn', { total: group.total }))}
           </button>
         </header>
         ${chipsHtml}
@@ -2376,7 +2409,7 @@ async function onFavoritesModalClick(event) {
   if (action === 'copy-text') {
     const swipes = getMessageSwipes(message);
     const ok = await copyTextWithFallback(swipes[swipeId] ?? '');
-    notify(ok ? `已复制第 #${mesId} 楼 · 第 #${swipeId + 1} 条正文` : '复制失败，请展开后手动选中复制', ok ? 'success' : 'warning');
+    notify(ok ? t('toast.favCopyDone', { mesId, num: swipeId + 1 }) : t('toast.favCopyFailed'), ok ? 'success' : 'warning');
     return;
   }
   if (action === 'open-floor-overview') {
@@ -2406,7 +2439,7 @@ async function onDocumentClickCapture(event) {
     event.stopPropagation();
     event.stopImmediatePropagation();
     cancelPendingAutoRetry({ clearBanner: true });
-    notify('已取消本次自动重 Roll', 'info');
+    notify(t('retry.cancelToast'), 'info');
     return;
   }
 
@@ -2472,7 +2505,7 @@ async function onDocumentClickCapture(event) {
         setSwipeMeta(message, activeSwipeId, { hidden: false });
         persistChatQuietly();
         decorateMessageElement(mesId);
-        notify(`已恢复显示第 #${activeSwipeId + 1} 条可能`);
+        notify(t('toast.restoreDone', { num: activeSwipeId + 1 }));
         return;
       }
       setSwipeMeta(message, activeSwipeId, { hidden: true });
@@ -2485,10 +2518,10 @@ async function onDocumentClickCapture(event) {
         } else {
           applyInPlacePreview(mesId, nextVisible, { expandBar: true });
         }
-        notify(`已隐藏第 #${activeSwipeId + 1} 条可能，已自动切至第 #${nextVisible + 1} 条（可在「全部列表 -> 已隐藏」恢复）`);
+        notify(t('toast.hideAndSwitchDetailDone', { num: activeSwipeId + 1, next: nextVisible + 1 }));
       } else {
         decorateMessageElement(mesId);
-        notify(`已隐藏第 #${activeSwipeId + 1} 条可能`);
+        notify(t('toast.hideShortDone', { num: activeSwipeId + 1 }));
       }
       return;
     }
@@ -2502,7 +2535,7 @@ async function onDocumentClickCapture(event) {
     }
     if (action === 'make-current-canonical') {
       await setCanonicalSwipeOnMessage(mesId, activeSwipeId, { keepExpanded: true });
-      notify(`已将第 #${activeSwipeId + 1} 条设为第 #${mesId} 楼的当前生效路线（预设与 AI 将读取此段）`, 'success');
+      notify(t('toast.makeCanonicalPresetDone', { num: activeSwipeId + 1, mesId }), 'success');
       return;
     }
     if (action === 'open-modal') {
@@ -2582,7 +2615,7 @@ async function onDocumentClickCapture(event) {
           event.stopPropagation();
           event.stopImmediatePropagation();
           decorateMessageElement(mesId);
-          notify(`左侧均为已隐藏条目，点下方「已隐藏 (${summary.hiddenCount})」可随时查看或恢复`, 'info');
+          notify(t('toast.leftAllHidden', { count: summary.hiddenCount }), 'info');
           return;
         }
       }
@@ -2733,8 +2766,11 @@ function renderSettingsModal() {
         openFavoritesOverviewModal();
       } else if (action === 'reset') {
         settingsModalState.confirmPurgeChatHidden = false;
-        updateSettings(null);
-        notify('已恢复重Roll助手默认设置', 'info');
+        const keepLang = getSettings().language;
+        updateSettings({ ...DEFAULT_SETTINGS, language: keepLang });
+        notify(t('toast.settingsResetDone'), 'info');
+      } else if (action === 'pick-language') {
+        updateSettings({ language: actBtn.dataset.val || 'auto' });
       } else if (action === 'pick-attempts') {
         updateSettings({ autoRetryMaxAttempts: Number(actBtn.dataset.val) || 2 });
       } else if (action === 'pick-minchars') {
@@ -2747,7 +2783,7 @@ function renderSettingsModal() {
         renderSettingsModal();
       } else if (action === 'confirm-purge-chat-hidden') {
         if (rollingMesId !== -1 || autoRetryState.isGenerating) {
-          notify('正在生成回复中，请等本轮完成后再清理存档', 'warning');
+          notify(t('toast.generatingCannotCleanup'), 'warning');
           return;
         }
         settingsModalState.confirmPurgeChatHidden = false;
@@ -2755,13 +2791,13 @@ function renderSettingsModal() {
         const liveChat = liveCtx?.chat;
         if (!Array.isArray(liveChat) || liveChat.length <= 1) {
           renderSettingsModal();
-          notify('当前没有打开的角色对话', 'info');
+          notify(t('toast.noActiveChat'), 'info');
           return;
         }
         const res = purgeChatHiddenSwipes(liveChat);
         if (res.deletedCount === 0) {
           renderSettingsModal();
-          notify('当前存档没有需要清理的未收藏隐藏分支', 'info');
+          notify(t('toast.nothingToCleanup'), 'info');
           return;
         }
         if (liveCtx.chatMetadata && typeof liveCtx.chatMetadata === 'object') {
@@ -2780,7 +2816,7 @@ function renderSettingsModal() {
           renderFavoritesOverviewModal({ rebuildShell: false });
         }
         renderSettingsModal();
-        notify(`已清理 ${res.floorCount} 个楼层共 ${res.deletedCount} 条隐藏分支，存档瘦身约 ${formatByteSize(res.reclaimBytes)}`, 'success');
+        notify(t('toast.cleanupDone', { floors: res.floorCount, count: res.deletedCount, size: formatByteSize(res.reclaimBytes) }), 'success');
       }
     });
     modal.addEventListener('change', event => {
@@ -2801,16 +2837,24 @@ function renderSettingsModal() {
     document.body.appendChild(modal);
   }
 
+  const languageHtml = [
+    ['auto', t('settings.langAuto')],
+    ['zh', t('settings.langZh')],
+    ['en', t('settings.langEn')],
+  ]
+    .map(([val, label]) => `<button type="button" class="yte-pill-opt ${settings.language === val ? 'is-active' : ''}" data-settings-action="pick-language" data-val="${val}">${esc(label)}</button>`)
+    .join('');
+
   const attemptsHtml = [1, 2, 3, 5]
-    .map(n => `<button type="button" class="yte-pill-opt ${settings.autoRetryMaxAttempts === n ? 'is-active' : ''}" data-settings-action="pick-attempts" data-val="${n}">${n} 次</button>`)
+    .map(n => `<button type="button" class="yte-pill-opt ${settings.autoRetryMaxAttempts === n ? 'is-active' : ''}" data-settings-action="pick-attempts" data-val="${n}">${esc(t('settings.attemptsOption', { n }))}</button>`)
     .join('');
   const minCharsHtml = [
-    [0, '仅纯空回'],
-    [12, '12 字'],
-    [30, '30 字'],
-    [80, '80 字'],
+    [0, t('settings.minCharsEmptyOnly')],
+    [12, t('settings.minCharsOption', { n: 12 })],
+    [30, t('settings.minCharsOption', { n: 30 })],
+    [80, t('settings.minCharsOption', { n: 80 })],
   ]
-    .map(([n, label]) => `<button type="button" class="yte-pill-opt ${settings.autoRetryMinChars === n ? 'is-active' : ''}" data-settings-action="pick-minchars" data-val="${n}">${label}</button>`)
+    .map(([n, label]) => `<button type="button" class="yte-pill-opt ${settings.autoRetryMinChars === n ? 'is-active' : ''}" data-settings-action="pick-minchars" data-val="${n}">${esc(label)}</button>`)
     .join('');
 
   const liveChatForStats = getCtx()?.chat;
@@ -2823,150 +2867,175 @@ function renderSettingsModal() {
   const chatCleanupHtml = !hasActiveChat
     ? `<div class="yte-setting-row is-stack">
          <div class="yte-setting-copy">
-           <b>清理当前存档全部已隐藏分支</b>
-           <small>打开任意角色对话后，可在此一键扫描并物理清理整份存档里的未收藏隐藏分支。</small>
+           <b>${esc(t('settings.cleanupNoChatTitle'))}</b>
+           <small>${esc(t('settings.cleanupNoChatDesc'))}</small>
          </div>
        </div>`
     : (chatHiddenStats.purgeableCount === 0
       ? `<div class="yte-setting-row is-stack">
            <div class="yte-setting-copy">
-             <b>当前存档很干净，无需瘦身</b>
-             <small>未发现待清理的普通已隐藏分支${chatHiddenStats.skippedProtectedCount > 0 ? `（另有 ${chatHiddenStats.skippedProtectedCount} 条隐藏分支因属当前页或带收藏/备注而自动保留）` : ''}。</small>
+             <b>${esc(t('settings.cleanupCleanTitle'))}</b>
+             <small>${esc(t('settings.cleanupCleanDesc', {
+               protectedNote: chatHiddenStats.skippedProtectedCount > 0
+                 ? t('settings.cleanupCleanProtected', { count: chatHiddenStats.skippedProtectedCount })
+                 : '',
+             }))}</small>
            </div>
          </div>`
       : (settingsModalState.confirmPurgeChatHidden
         ? `<div class="yte-setting-row is-stack">
              <div class="yte-confirm-strip is-danger">
-               <span>确认从当前聊天存档中永久删除 <b>${chatHiddenStats.floorCount}</b> 个楼层共 <b>${chatHiddenStats.purgeableCount}</b> 条已隐藏分支（预计释放约 <b>${chatPurgeSizeLabel}</b>，不可撤销）？${chatHiddenStats.skippedProtectedCount > 0 ? `（已自动保护 ${chatHiddenStats.skippedProtectedCount} 条当前页/收藏备注）` : ''}</span>
+               <span>${t('settings.cleanupConfirm', {
+                 floors: chatHiddenStats.floorCount,
+                 count: chatHiddenStats.purgeableCount,
+                 size: chatPurgeSizeLabel,
+                 protectedNote: chatHiddenStats.skippedProtectedCount > 0
+                   ? esc(t('settings.cleanupConfirmProtected', { count: chatHiddenStats.skippedProtectedCount }))
+                   : '',
+               })}</span>
                <div class="yte-confirm-btns">
-                 <button type="button" class="yte-btn yte-btn-danger" data-settings-action="confirm-purge-chat-hidden">确认永久清理</button>
-                 <button type="button" class="yte-btn" data-settings-action="cancel-purge-chat-hidden">取消</button>
+                 <button type="button" class="yte-btn yte-btn-danger" data-settings-action="confirm-purge-chat-hidden">${esc(t('settings.cleanupConfirmBtn'))}</button>
+                 <button type="button" class="yte-btn" data-settings-action="cancel-purge-chat-hidden">${esc(t('common.cancel'))}</button>
                </div>
              </div>
            </div>`
         : `<div class="yte-setting-row is-stack">
              <div class="yte-setting-copy">
-               <b>清理当前存档全部已隐藏分支</b>
-               <small>检测到 <b>${chatHiddenStats.floorCount}</b> 个楼层共 <b>${chatHiddenStats.purgeableCount}</b> 条未收藏的已隐藏分支（约 <b>${chatPurgeSizeLabel}</b>）；自动保护每楼当前页与带收藏/备注的分支${chatHiddenStats.skippedProtectedCount > 0 ? `（已保留 ${chatHiddenStats.skippedProtectedCount} 条）` : ''}。</small>
+               <b>${esc(t('settings.cleanupReadyTitle'))}</b>
+               <small>${t('settings.cleanupReadyDesc', {
+                 floors: chatHiddenStats.floorCount,
+                 count: chatHiddenStats.purgeableCount,
+                 size: chatPurgeSizeLabel,
+                 protectedNote: chatHiddenStats.skippedProtectedCount > 0
+                   ? esc(t('settings.cleanupReadyProtected', { count: chatHiddenStats.skippedProtectedCount }))
+                   : '',
+               })}</small>
              </div>
              <div class="yte-settings-cleanup-actions">
                <button type="button" class="yte-btn yte-btn-danger-ghost" data-settings-action="ask-purge-chat-hidden">
-                 <i class="fa-regular fa-trash-can"></i> 一键清理已隐藏 (${chatHiddenStats.purgeableCount} 条 · 约 ${chatPurgeSizeLabel})
+                 <i class="fa-regular fa-trash-can"></i> ${esc(t('settings.cleanupBtn', { count: chatHiddenStats.purgeableCount, size: chatPurgeSizeLabel }))}
                </button>
              </div>
            </div>`));
 
   modal.innerHTML = `
-    <section class="yte-modal yte-settings-modal" aria-label="砚台重Roll助手设置">
+    <section class="yte-modal yte-settings-modal" aria-label="${esc(t('settings.ariaLabel'))}">
       <header class="yte-modal-head">
-        <h3><i class="fa-solid fa-sliders"></i> 砚台 · 重Roll助手设置 <small class="yte-ver-tag">v${ECHOES_VERSION}</small></h3>
+        <h3><i class="fa-solid fa-sliders"></i> ${esc(t('settings.title'))} <small class="yte-ver-tag">v${ECHOES_VERSION}</small></h3>
         <div class="yte-modal-head-actions">
-          <button type="button" class="yte-btn" data-settings-action="open-favorites" title="查看当前聊天全部收藏/备注楼层">
-            <i class="fa-solid fa-star"></i> 收藏总览
+          <button type="button" class="yte-btn" data-settings-action="open-favorites" title="${esc(t('settings.favTitle'))}">
+            <i class="fa-solid fa-star"></i> ${esc(t('common.favorites'))}
           </button>
-          <button type="button" class="yte-btn" data-settings-action="reset" title="恢复全部设置到默认值">恢复默认</button>
-          <button type="button" class="yte-modal-close" data-settings-action="close" title="关闭"><i class="fa-solid fa-xmark"></i></button>
+          <button type="button" class="yte-btn" data-settings-action="reset" title="${esc(t('settings.resetTitle'))}">${esc(t('settings.resetBtn'))}</button>
+          <button type="button" class="yte-modal-close" data-settings-action="close" title="${esc(t('common.close'))}"><i class="fa-solid fa-xmark"></i></button>
         </div>
       </header>
       <div class="yte-settings-body">
         <div class="yte-settings-group">
-          <div class="yte-settings-group-title">回看与翻页行为</div>
+          <div class="yte-settings-group-title">${esc(t('settings.groupBehavior'))}</div>
+          <div class="yte-setting-row is-stack">
+            <div class="yte-setting-copy">
+              <b>${esc(t('settings.languageTitle'))}</b>
+              <small>${esc(t('settings.languageDesc'))}</small>
+            </div>
+            <div class="yte-pill-group">${languageHtml}</div>
+          </div>
           <label class="yte-setting-row">
             <div class="yte-setting-copy">
-              <b>启用「砚台 · 重Roll助手」</b>
-              <small>平时 100% 原生无痕，点击页码或箭头时浮现楼层回看、收藏、备注、隐藏与分支工具栏。</small>
+              <b>${esc(t('settings.enabledTitle'))}</b>
+              <small>${esc(t('settings.enabledDesc'))}</small>
             </div>
             <input type="checkbox" class="yte-switch" data-yte-setting="enabled" ${settings.enabled ? 'checked' : ''}>
           </label>
           <label class="yte-setting-row">
             <div class="yte-setting-copy">
-              <b>历史楼层保留右下角页码切换</b>
-              <small>在过往 AI 楼层右下角保留原生样式的 <code>&lt; 2/3 &gt;</code>，点击即可原地预览或重 roll。</small>
+              <b>${esc(t('settings.historicalTitle'))}</b>
+              <small>${t('settings.historicalDesc')}</small>
             </div>
             <input type="checkbox" class="yte-switch" data-yte-setting="enableHistoricalSwipes" ${settings.enableHistoricalSwipes ? 'checked' : ''}>
           </label>
           <label class="yte-setting-row">
             <div class="yte-setting-copy">
-              <b>历史末页点右箭头 &gt; 直接重 roll</b>
-              <small>默认关闭（先展开工具栏防误触烧额度）；开启后在历史楼层最后一页点 &gt; 直接生成新可能。</small>
+              <b>${t('settings.directRerollTitle')}</b>
+              <small>${t('settings.directRerollDesc')}</small>
             </div>
             <input type="checkbox" class="yte-switch" data-yte-setting="directRerollOnRightArrow" ${settings.directRerollOnRightArrow ? 'checked' : ''}>
           </label>
           <label class="yte-setting-row">
             <div class="yte-setting-copy">
-              <b>翻页自动跳过已隐藏条目</b>
-              <small>点左右箭头自动跳过标为「已隐藏」的废条；若右侧全是隐藏条，点 &gt; 直接新 roll，点「已隐藏」随时可一键恢复。</small>
+              <b>${esc(t('settings.skipHiddenTitle'))}</b>
+              <small>${t('settings.skipHiddenDesc')}</small>
             </div>
             <input type="checkbox" class="yte-switch" data-yte-setting="skipHiddenOnNativeSwipe" ${settings.skipHiddenOnNativeSwipe ? 'checked' : ''}>
           </label>
           <label class="yte-setting-row">
             <div class="yte-setting-copy">
-              <b>重新生成 (Regenerate) 防误删保护</b>
-              <small>点菜单「重新生成」时自动抢救并保留本楼之前全部的重 roll 记录与收藏备注。</small>
+              <b>${esc(t('settings.rescueTitle'))}</b>
+              <small>${esc(t('settings.rescueDesc'))}</small>
             </div>
             <input type="checkbox" class="yte-switch" data-yte-setting="rescueOnRegenerate" ${settings.rescueOnRegenerate ? 'checked' : ''}>
           </label>
         </div>
 
         <div class="yte-settings-group">
-          <div class="yte-settings-group-title">空回 / 截断自动重 Roll</div>
+          <div class="yte-settings-group-title">${esc(t('settings.groupAutoRetry'))}</div>
           <label class="yte-setting-row">
             <div class="yte-setting-copy">
-              <b>启用空回 / 截断自动重 Roll</b>
-              <small>默认关闭。开启后，仅对最新 AI 回复生效；手动点停止绝不触发，并严格受最大重试上限保护防烧额度。</small>
+              <b>${esc(t('settings.autoRetryEnabledTitle'))}</b>
+              <small>${esc(t('settings.autoRetryEnabledDesc'))}</small>
             </div>
             <input type="checkbox" class="yte-switch" data-yte-setting="autoRetryEnabled" ${settings.autoRetryEnabled ? 'checked' : ''}>
           </label>
           ${settings.autoRetryEnabled ? `
             <div class="yte-setting-row is-stack">
               <div class="yte-setting-copy">
-                <b>单楼最多连续自动重试</b>
-                <small>同一楼连续达到上限后立即停手并提示，避免网络或接口异常时反复消耗额度。</small>
+                <b>${esc(t('settings.maxAttemptsTitle'))}</b>
+                <small>${esc(t('settings.maxAttemptsDesc'))}</small>
               </div>
               <div class="yte-pill-group">${attemptsHtml}</div>
             </div>
             <label class="yte-setting-row">
               <div class="yte-setting-copy">
-                <b>检测空回与正文过短</b>
-                <small>剥离思考块后若无正文，或有效字数低于下方阈值时自动重 Roll。</small>
+                <b>${esc(t('settings.onEmptyTitle'))}</b>
+                <small>${esc(t('settings.onEmptyDesc'))}</small>
               </div>
               <input type="checkbox" class="yte-switch" data-yte-setting="autoRetryOnEmpty" ${settings.autoRetryOnEmpty ? 'checked' : ''}>
             </label>
             ${settings.autoRetryOnEmpty ? `
               <div class="yte-setting-row is-stack">
                 <div class="yte-setting-copy">
-                  <b>最少正文字数阈值</b>
-                  <small>低于该字数视为疑似空回/废回；若喜欢极短对话可选「仅纯空回」。</small>
+                  <b>${esc(t('settings.minCharsTitle'))}</b>
+                  <small>${esc(t('settings.minCharsDesc'))}</small>
                 </div>
                 <div class="yte-pill-group">${minCharsHtml}</div>
               </div>
             ` : ''}
             <label class="yte-setting-row">
               <div class="yte-setting-copy">
-                <b>检测疑似截断</b>
-                <small>自动识别未闭合思考块 / 代码块 / 折叠块，以及长正文末尾停在半截无标点词句。</small>
+                <b>${esc(t('settings.onTruncatedTitle'))}</b>
+                <small>${t('settings.onTruncatedDesc')}</small>
               </div>
               <input type="checkbox" class="yte-switch" data-yte-setting="autoRetryOnTruncated" ${settings.autoRetryOnTruncated ? 'checked' : ''}>
             </label>
             <label class="yte-setting-row">
               <div class="yte-setting-copy">
-                <b>自动隐藏废条</b>
-                <small>重 Roll 前顺手将触发重试的空回/截断条目移入「已隐藏」，随时可在列表里找回。</small>
+                <b>${esc(t('settings.hideFailedTitle'))}</b>
+                <small>${esc(t('settings.hideFailedDesc'))}</small>
               </div>
               <input type="checkbox" class="yte-switch" data-yte-setting="autoRetryHideFailed" ${settings.autoRetryHideFailed ? 'checked' : ''}>
             </label>
             <div class="yte-setting-row is-stack">
               <div class="yte-setting-copy">
-                <b>必须包含的闭合尾标（选填）</b>
-                <small>如果当前预设/美化固定输出闭合标签（如 <code>&lt;/content&gt;</code>、<code>【状态栏】</code>），填在这里可精准判截断；多个用逗号分隔，留空不限。</small>
+                <b>${esc(t('settings.mustContainTitle'))}</b>
+                <small>${t('settings.mustContainDesc')}</small>
               </div>
-              <input type="text" class="yte-setting-text-input" data-yte-text="autoRetryMustContain" value="${esc(settings.autoRetryMustContain)}" placeholder="选填，例如：</content> 或 【状态栏】">
+              <input type="text" class="yte-setting-text-input" data-yte-text="autoRetryMustContain" value="${esc(settings.autoRetryMustContain)}" placeholder="${esc(t('settings.mustContainPlaceholder'))}">
             </div>
           ` : ''}
         </div>
 
         <div class="yte-settings-group">
-          <div class="yte-settings-group-title">存档瘦身（回收站彻底清理）</div>
+          <div class="yte-settings-group-title">${esc(t('settings.groupCleanup'))}</div>
           ${chatCleanupHtml}
         </div>
       </div>
@@ -2997,6 +3066,72 @@ function syncExtensionDrawerSettingsUi() {
   });
 }
 
+function buildExtensionDrawerInnerHtml(settings) {
+  return `
+    <div class="inline-drawer">
+      <div class="inline-drawer-toggle inline-drawer-header">
+        <b>${esc(t('drawer.title'))}</b>
+        <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+      </div>
+      <div class="inline-drawer-content">
+        <p class="yte-settings-desc">${t('drawer.desc')}</p>
+        <div class="yte-drawer-actions">
+          <button type="button" class="menu_button menu_button_icon" data-yte-open-favorites="1">
+            <i class="fa-solid fa-star"></i>
+            <span>${esc(t('drawer.openFavBtn'))}</span>
+          </button>
+          <button type="button" class="menu_button menu_button_icon" data-yte-open-settings="1">
+            <i class="fa-solid fa-sliders"></i>
+            <span>${esc(t('drawer.openSettingsBtn'))}</span>
+          </button>
+        </div>
+        <label class="checkbox_label">
+          <input type="checkbox" data-yte-setting="enabled" ${settings.enabled ? 'checked' : ''}>
+          <span>${esc(t('drawer.enabled'))}</span>
+        </label>
+        <label class="checkbox_label">
+          <input type="checkbox" data-yte-setting="enableHistoricalSwipes" ${settings.enableHistoricalSwipes ? 'checked' : ''}>
+          <span>${t('drawer.historical')}</span>
+        </label>
+        <label class="checkbox_label">
+          <input type="checkbox" data-yte-setting="directRerollOnRightArrow" ${settings.directRerollOnRightArrow ? 'checked' : ''}>
+          <span>${t('drawer.directReroll')}</span>
+        </label>
+        <label class="checkbox_label">
+          <input type="checkbox" data-yte-setting="skipHiddenOnNativeSwipe" ${settings.skipHiddenOnNativeSwipe ? 'checked' : ''}>
+          <span>${esc(t('drawer.skipHidden'))}</span>
+        </label>
+        <label class="checkbox_label">
+          <input type="checkbox" data-yte-setting="rescueOnRegenerate" ${settings.rescueOnRegenerate ? 'checked' : ''}>
+          <span>${esc(t('drawer.rescue'))}</span>
+        </label>
+        <label class="checkbox_label">
+          <input type="checkbox" data-yte-setting="autoRetryEnabled" ${settings.autoRetryEnabled ? 'checked' : ''}>
+          <span>${esc(t('drawer.autoRetry'))}</span>
+        </label>
+      </div>
+    </div>
+  `;
+}
+
+function refreshExtensionDrawerLocalization() {
+  const wrapper = document.getElementById('yte-settings-panel');
+  if (!wrapper) return;
+  const contentEl = wrapper.querySelector('.inline-drawer-content');
+  const iconEl = wrapper.querySelector('.inline-drawer-icon');
+  const wasOpen = Boolean(contentEl && (contentEl.style.display === 'block' || iconEl?.classList.contains('up')));
+  wrapper.innerHTML = buildExtensionDrawerInnerHtml(getSettings());
+  if (wasOpen) {
+    const newContent = wrapper.querySelector('.inline-drawer-content');
+    const newIcon = wrapper.querySelector('.inline-drawer-icon');
+    if (newContent) newContent.style.display = 'block';
+    if (newIcon) {
+      newIcon.classList.remove('down');
+      newIcon.classList.add('up');
+    }
+  }
+}
+
 function mountSettingsPanel() {
   const container = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
   if (!container || document.getElementById('yte-settings-panel')) return;
@@ -3005,51 +3140,7 @@ function mountSettingsPanel() {
   const wrapper = document.createElement('div');
   wrapper.id = 'yte-settings-panel';
   wrapper.className = 'extension_container';
-  wrapper.innerHTML = `
-    <div class="inline-drawer">
-      <div class="inline-drawer-toggle inline-drawer-header">
-        <b>砚台 · 重Roll助手</b>
-        <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
-      </div>
-      <div class="inline-drawer-content">
-        <p class="yte-settings-desc">平时 100% 原生无痕（仅显示 <code>&lt; 2/3 &gt;</code>）；点击页码或箭头回看时浮现收藏、备注、隐藏、重 roll 与分支工具栏。</p>
-        <div class="yte-drawer-actions">
-          <button type="button" class="menu_button menu_button_icon" data-yte-open-favorites="1">
-            <i class="fa-solid fa-star"></i>
-            <span>打开当前聊天「收藏总览」（一键跳楼）</span>
-          </button>
-          <button type="button" class="menu_button menu_button_icon" data-yte-open-settings="1">
-            <i class="fa-solid fa-sliders"></i>
-            <span>打开重Roll助手设置页（含空回/截断自动重 Roll）</span>
-          </button>
-        </div>
-        <label class="checkbox_label">
-          <input type="checkbox" data-yte-setting="enabled" ${settings.enabled ? 'checked' : ''}>
-          <span>启用「砚台 · 重Roll助手」</span>
-        </label>
-        <label class="checkbox_label">
-          <input type="checkbox" data-yte-setting="enableHistoricalSwipes" ${settings.enableHistoricalSwipes ? 'checked' : ''}>
-          <span>在历史楼层右下角保留原生样式的 <code>&lt; 页码 &gt;</code> 切换器</span>
-        </label>
-        <label class="checkbox_label">
-          <input type="checkbox" data-yte-setting="directRerollOnRightArrow" ${settings.directRerollOnRightArrow ? 'checked' : ''}>
-          <span>在历史楼层最后一页点右箭头 <code>&gt;</code> 时直接触发重 roll（默认关闭防误触）</span>
-        </label>
-        <label class="checkbox_label">
-          <input type="checkbox" data-yte-setting="skipHiddenOnNativeSwipe" ${settings.skipHiddenOnNativeSwipe ? 'checked' : ''}>
-          <span>用左右箭头翻页时自动跳过已隐藏的条目</span>
-        </label>
-        <label class="checkbox_label">
-          <input type="checkbox" data-yte-setting="rescueOnRegenerate" ${settings.rescueOnRegenerate ? 'checked' : ''}>
-          <span>防误删保护：点击菜单「重新生成 (Regenerate)」时自动保留本楼之前的重 roll</span>
-        </label>
-        <label class="checkbox_label">
-          <input type="checkbox" data-yte-setting="autoRetryEnabled" ${settings.autoRetryEnabled ? 'checked' : ''}>
-          <span>空回 / 截断自动重 Roll（默认关闭，更多阈值与尾标请在上方「设置页」调整）</span>
-        </label>
-      </div>
-    </div>
-  `;
+  wrapper.innerHTML = buildExtensionDrawerInnerHtml(settings);
 
   wrapper.addEventListener('click', event => {
     if (event.target.closest('[data-yte-open-favorites="1"]')) {
@@ -3081,8 +3172,6 @@ function syncWandFavoritesButton() {
     btn.id = WAND_FAV_BTN_ID;
     btn.className = 'list-group-item flex-container flexGap5 interactable';
     btn.tabIndex = 0;
-    btn.title = '一键查看当前聊天里所有重Roll收藏与备注，点击直接跳转楼层';
-    btn.innerHTML = '<i class="fa-solid fa-star fa-fw extensionsMenuExtensionButton"></i><span>重Roll 收藏总览</span>';
     btn.addEventListener('click', () => {
       openFavoritesOverviewModal();
     });
@@ -3094,6 +3183,8 @@ function syncWandFavoritesButton() {
     });
     menu.appendChild(btn);
   }
+  btn.title = t('wand.title');
+  btn.innerHTML = `<i class="fa-solid fa-star fa-fw extensionsMenuExtensionButton"></i><span>${esc(t('wand.label'))}</span>`;
   btn.style.display = settings.enabled ? '' : 'none';
 }
 
@@ -3110,7 +3201,7 @@ function registerControlModule() {
   }
   registry.modules.set('yantai-echoes', {
     id: 'yantai-echoes',
-    name: '砚台 · 重Roll助手',
+    name: t('meta.pluginName'),
     version: ECHOES_VERSION,
     getEnabled: () => Boolean(getSettings().enabled),
     setEnabled: val => {
@@ -3121,12 +3212,16 @@ function registerControlModule() {
     updateSettings: patch => updateSettings(patch, { notifyExternal: false }),
     openSettings: () => openSettingsModal(),
     openFavorites: () => openFavoritesOverviewModal(),
+    getLanguage: () => getActiveLang(),
+    setLanguage: lang => updateSettings({ language: lang }),
   });
   globalThis.__yantaiEchoes = {
     version: ECHOES_VERSION,
     openFavoritesModal: openFavoritesOverviewModal,
     openSettingsModal,
     openOverviewModal,
+    getLanguage: () => getActiveLang(),
+    setLanguage: lang => updateSettings({ language: lang }),
   };
   globalThis.dispatchEvent?.(new CustomEvent('yantai:control:updated'));
 }
@@ -3306,7 +3401,7 @@ function bindEvents() {
             } finally {
               isAutoSkippingHiddenSwipe = false;
             }
-            notify(`该方向仅剩已隐藏条目，点下方「已隐藏 (${summary.hiddenCount})」可随时查看或恢复`, 'info');
+            notify(t('toast.dirAllHidden', { count: summary.hiddenCount }), 'info');
             return;
           }
         }
@@ -3367,6 +3462,7 @@ function init() {
     if (!s.enabled) {
       restoreAllPreviews();
     }
+    refreshExtensionDrawerLocalization();
     syncExtensionDrawerSettingsUi();
     syncWandFavoritesButton();
     if (document.getElementById(SETTINGS_MODAL_ID)?.open) {
@@ -3374,10 +3470,10 @@ function init() {
     }
     decorateAllMessages();
     if (modalState.open) {
-      renderOverviewModal();
+      renderOverviewModal({ rebuildShell: true });
     }
     if (favoritesModalState.open) {
-      renderFavoritesOverviewModal();
+      renderFavoritesOverviewModal({ rebuildShell: true });
     }
   });
   registerControlModule();

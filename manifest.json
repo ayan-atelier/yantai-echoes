@@ -1,14 +1,14 @@
 {
-  "display_name": "砚台 · 重Roll助手",
+  "display_name": "Echoes · 重Roll助手",
   "loading_order": 35,
   "requires": [],
   "optional": [],
   "js": "index.js",
   "css": "style.css",
-  "author": "砚台",
-  "version": "1.2.1",
+  "author": "Ayan Atelier (砚台)",
+  "version": "1.3.0",
   "homePage": "https://github.com/ayan-atelier/yantai-echoes",
   "minimum_client_version": "1.14.0",
   "auto_update": true,
-  "description": "简单无感的重Roll回看与分支管理工具：平时 100% 原生无痕，点击页码或翻页时浮现快捷工具栏，随时回看、收藏、备注、隐藏、在旧楼层重Roll或开启新分支，完全不影响当前存档进度。"
+  "description": "Invisible-until-needed swipe manager for SillyTavern: preview and reroll earlier messages non-destructively, star & annotate favorites across the whole chat, soft-hide/purge unwanted swipes, branch from any swipe, and optionally auto-retry empty or truncated replies."
 }

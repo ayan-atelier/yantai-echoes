@@ -23,6 +23,13 @@ import {
   summarizeChatHiddenSwipes,
   summarizeMessageEchoes,
 } from '../core.js';
+import {
+  DICTS,
+  interpolate,
+  resolveLanguage,
+  syncActiveLang,
+  t,
+} from '../i18n.js';
 
 test('extractCleanPreview strips thinking blocks and HTML while keeping clean story text', () => {
   const raw = `<thinking>用户想要温柔一点的回应，先分析情绪</thinking><details><summary>状态栏</summary>好感度+5</details><p>他垂下眼眸，轻轻替你拢好被风吹乱的碎发。</p>`;
@@ -491,6 +498,98 @@ test('v1.2.1 groupFavoritesByFloor merges same-floor favorites, supports asc/des
 
   const descFlat = sortFavoriteItems(fav.items, { sortOrder: 'desc' });
   assert.deepEqual(descFlat.map(i => `${i.mesId}:${i.number}`), ['3:2', '1:1', '1:4', '1:6']);
+});
+
+test('v1.3.0 i18n locale dictionaries have 100% key parity, matching placeholders, valid plurals, and zero stray CJK in en', () => {
+  const zhKeys = Object.keys(DICTS.zh).sort();
+  const enKeys = Object.keys(DICTS.en).sort();
+  assert.deepEqual(enKeys, zhKeys, 'en.js and zh.js must have identical key sets');
+
+  const extractVars = (str) => {
+    const vars = new Set();
+    for (const m of String(str).matchAll(/\{([a-zA-Z0-9_]+)(?:\|[^|{}]*\|[^{}]*)?\}/g)) {
+      vars.add(m[1]);
+    }
+    return [...vars].sort();
+  };
+
+  for (const key of zhKeys) {
+    const zhVal = DICTS.zh[key];
+    const enVal = DICTS.en[key];
+    assert.equal(typeof zhVal, 'string', `zh[${key}] must be string`);
+    assert.equal(typeof enVal, 'string', `en[${key}] must be string`);
+    assert.ok(zhVal.trim().length > 0, `zh[${key}] must be non-empty`);
+    assert.ok(enVal.trim().length > 0, `en[${key}] must be non-empty`);
+    assert.deepEqual(
+      extractVars(enVal),
+      extractVars(zhVal),
+      `Placeholder mismatch on key "${key}": en=${JSON.stringify(extractVars(enVal))} vs zh=${JSON.stringify(extractVars(zhVal))}`,
+    );
+
+    // Zero stray CJK characters in English dict except the explicit language switcher label/title
+    if (key !== 'settings.langZh' && key !== 'settings.languageTitle') {
+      assert.equal(
+        /[\u4e00-\u9fff]/.test(enVal),
+        false,
+        `Stray CJK character found in en[${key}]: ${enVal}`,
+      );
+    }
+  }
+
+  // Test language resolution against SillyTavern locale patterns
+  assert.equal(resolveLanguage('auto', { hostLocale: 'zh-cn', ignoreUrlOverride: true }), 'zh');
+  assert.equal(resolveLanguage('auto', { hostLocale: 'zh-TW', ignoreUrlOverride: true }), 'zh');
+  assert.equal(resolveLanguage('auto', { hostLocale: 'en', ignoreUrlOverride: true }), 'en');
+  assert.equal(resolveLanguage('auto', { hostLocale: 'en-US', ignoreUrlOverride: true }), 'en');
+  assert.equal(resolveLanguage('auto', { hostLocale: 'ja-JP', ignoreUrlOverride: true }), 'en');
+  assert.equal(resolveLanguage('zh', { hostLocale: 'en-US', ignoreUrlOverride: true }), 'zh');
+  assert.equal(resolveLanguage('en', { hostLocale: 'zh-cn', ignoreUrlOverride: true }), 'en');
+
+  // Test plural interpolation
+  assert.equal(interpolate('{count} {count|swipe|swipes}', { count: 1 }), '1 swipe');
+  assert.equal(interpolate('{count} {count|swipe|swipes}', { count: 3 }), '3 swipes');
+  assert.equal(interpolate('{count} {count|swipe|swipes}', { count: 0 }), '0 swipes');
+
+  // Test settings normalization preserves language pref safely
+  assert.equal(normalizeSettings({}).language, 'auto');
+  assert.equal(normalizeSettings({ language: 'en' }).language, 'en');
+  assert.equal(normalizeSettings({ language: 'zh' }).language, 'zh');
+  assert.equal(normalizeSettings({ language: 'fr' }).language, 'auto');
+
+  // Test English prose truncation / retry detection & localized detailKey formatting
+  const enabled = normalizeSettings({ autoRetryEnabled: true });
+  const enCutoff = detectAutoRetryReason(
+    'Rain drummed steadily against the tall glass windows as he turned toward the doorway and reached for the',
+    enabled,
+  );
+  assert.equal(enCutoff.shouldRetry, true);
+  assert.equal(enCutoff.reason, 'abrupt_ending');
+  assert.equal(enCutoff.detailKey, 'retry.reason.abruptEnding');
+
+  const enFinishedQuote = detectAutoRetryReason(
+    'Rain drummed steadily against the tall glass windows as he turned toward the doorway. "Come inside before you catch a cold."',
+    enabled,
+  );
+  assert.equal(enFinishedQuote.shouldRetry, false);
+
+  const enFinishedItalic = detectAutoRetryReason(
+    'Rain drummed steadily against the tall glass windows as he turned toward the doorway. *He quietly offered you a dry towel.*',
+    enabled,
+  );
+  assert.equal(enFinishedItalic.shouldRetry, false);
+
+  const enShort = detectAutoRetryReason('Hello.', enabled);
+  assert.equal(enShort.reason, 'too_short');
+  assert.equal(enShort.detailKey, 'retry.reason.tooShort');
+  syncActiveLang('en', { ignoreUrlOverride: true });
+  assert.match(t(enShort.detailKey, enShort.detailParams), /6 chars, min 12/);
+  syncActiveLang('zh', { ignoreUrlOverride: true });
+  assert.match(t(enShort.detailKey, enShort.detailParams), /仅 6 字，低于 12 字/);
+
+  // Test extractCleanPreview previewKind
+  assert.equal(extractCleanPreview('   ').previewKind, 'empty');
+  assert.equal(extractCleanPreview('<think>reasoning only</think><style>.a{}</style>').previewKind, 'markup_only');
+  assert.equal(extractCleanPreview('She smiled warmly.').previewKind, 'text');
 });
 
 

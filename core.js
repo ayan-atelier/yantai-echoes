@@ -16,6 +16,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   autoRetryDelayMs: 1200,
   favoritesViewMode: 'grouped', // 'grouped' | 'flat'
   favoritesSortOrder: 'asc', // 'asc' | 'desc'
+  language: 'auto', // 'auto' | 'zh' | 'en'
 });
 
 export function normalizeSettings(raw = {}) {
@@ -26,6 +27,8 @@ export function normalizeSettings(raw = {}) {
     if (!Number.isFinite(n)) return fb;
     return Math.min(max, Math.max(min, n));
   };
+  const rawLang = String(src.language ?? '').trim().toLowerCase();
+  const language = rawLang === 'zh' || rawLang === 'en' ? rawLang : 'auto';
   return {
     enabled: pickBool(src.enabled, DEFAULT_SETTINGS.enabled),
     enableHistoricalSwipes: pickBool(src.enableHistoricalSwipes, DEFAULT_SETTINGS.enableHistoricalSwipes),
@@ -42,6 +45,7 @@ export function normalizeSettings(raw = {}) {
     autoRetryDelayMs: clampInt(src.autoRetryDelayMs, 300, 5000, DEFAULT_SETTINGS.autoRetryDelayMs),
     favoritesViewMode: src.favoritesViewMode === 'flat' ? 'flat' : 'grouped',
     favoritesSortOrder: src.favoritesSortOrder === 'desc' ? 'desc' : 'asc',
+    language,
   };
 }
 
@@ -75,7 +79,7 @@ export function hashSwipeText(text) {
 export function extractCleanPreview(rawText) {
   let text = String(rawText ?? '');
   if (!text.trim()) {
-    return { cleanText: '', preview: '（空白内容）', charCount: 0 };
+    return { cleanText: '', preview: '（空白内容）', previewKind: 'empty', charCount: 0 };
   }
 
   // Remove common reasoning / thinking / CoT / Chinese audit wrappers and style/script blocks
@@ -112,6 +116,7 @@ export function extractCleanPreview(rawText) {
 
   const compact = plain.replace(/\s+/g, ' ').trim();
   const charCount = plain.replace(/\s+/g, '').length;
+  const previewKind = compact ? 'text' : 'markup_only';
   const preview = compact
     ? (compact.length > 180 ? compact.slice(0, 180) + '…' : compact)
     : '（仅包含折叠代码块或特殊标签）';
@@ -119,6 +124,7 @@ export function extractCleanPreview(rawText) {
   return {
     cleanText: plain || text.trim(),
     preview,
+    previewKind,
     charCount,
   };
 }
@@ -508,7 +514,7 @@ export function findDirectionalVisibleSwipeId(message, currentSwipeId, step = 1)
 export function detectAutoRetryReason(rawText, rawSettings = {}) {
   const settings = normalizeSettings(rawSettings);
   if (!settings.autoRetryEnabled) {
-    return { shouldRetry: false, reason: '', label: '' };
+    return { shouldRetry: false, reason: '', label: '', detailKey: '', detailParams: {} };
   }
 
   const raw = String(rawText ?? '');
@@ -529,6 +535,8 @@ export function detectAutoRetryReason(rawText, rawSettings = {}) {
         shouldRetry: true,
         reason: 'unclosed_tag',
         label: '思考过程未闭合（疑似截断）',
+        detailKey: 'retry.reason.unclosedThink',
+        detailParams: {},
       };
     }
   }
@@ -542,6 +550,8 @@ export function detectAutoRetryReason(rawText, rawSettings = {}) {
         shouldRetry: true,
         reason: 'empty',
         label: '空回（未输出正文）',
+        detailKey: 'retry.reason.empty',
+        detailParams: {},
       };
     }
     if (settings.autoRetryMinChars > 0 && charCount < settings.autoRetryMinChars) {
@@ -549,6 +559,8 @@ export function detectAutoRetryReason(rawText, rawSettings = {}) {
         shouldRetry: true,
         reason: 'too_short',
         label: `正文过短（仅 ${charCount} 字，低于 ${settings.autoRetryMinChars} 字）`,
+        detailKey: 'retry.reason.tooShort',
+        detailParams: { count: charCount, min: settings.autoRetryMinChars },
       };
     }
   }
@@ -565,6 +577,8 @@ export function detectAutoRetryReason(rawText, rawSettings = {}) {
           shouldRetry: true,
           reason: 'missing_marker',
           label: `缺少指定尾标「${marker}」`,
+          detailKey: 'retry.reason.missingMarker',
+          detailParams: { marker },
         };
       }
     }
@@ -578,6 +592,8 @@ export function detectAutoRetryReason(rawText, rawSettings = {}) {
         shouldRetry: true,
         reason: 'unclosed_code',
         label: '代码块未闭合（疑似截断）',
+        detailKey: 'retry.reason.unclosedCode',
+        detailParams: {},
       };
     }
 
@@ -588,6 +604,8 @@ export function detectAutoRetryReason(rawText, rawSettings = {}) {
         shouldRetry: true,
         reason: 'unclosed_tag',
         label: '折叠块未闭合（疑似截断）',
+        detailKey: 'retry.reason.unclosedDetails',
+        detailParams: {},
       };
     }
 
@@ -599,18 +617,20 @@ export function detectAutoRetryReason(rawText, rawSettings = {}) {
         .filter(Boolean);
       const lastLine = cleanLines[cleanLines.length - 1] || '';
       const strippedTail = lastLine.replace(/[\s*_~`]+$/g, '').trim();
-      const validEndRe = /[。！？…\.!\?~～—─\-”’"'」』】》〉）\)\]\}>·•✨♥♡❤]$/u;
+      const validEndRe = /[。！？…\.!\?~～—–─\-”’"'」』】》〉）\)\]\}>·•✨♥♡❤]$/u;
       if (strippedTail.length >= 6 && !validEndRe.test(strippedTail)) {
         return {
           shouldRetry: true,
           reason: 'abrupt_ending',
           label: '末尾停在半截句（疑似截断）',
+          detailKey: 'retry.reason.abruptEnding',
+          detailParams: {},
         };
       }
     }
   }
 
-  return { shouldRetry: false, reason: '', label: '' };
+  return { shouldRetry: false, reason: '', label: '', detailKey: '', detailParams: {} };
 }
 
 /**

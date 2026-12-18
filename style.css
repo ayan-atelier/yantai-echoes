@@ -2,8 +2,8 @@
 
 :root {
   --yte-bg: var(--nt-paper, var(--SmartThemeBlurTintColor, rgba(28, 27, 26, 0.95)));
-  --yte-panel: var(--nt-secondary, rgba(128, 128, 128, 0.09));
-  --yte-border: var(--nt-border, var(--SmartThemeBorderColor, rgba(150, 145, 138, 0.24)));
+  --yte-panel: var(--nt-secondary, color-mix(in srgb, var(--SmartThemeBodyColor, #e6e2dc) 6%, transparent));
+  --yte-border: var(--nt-border, color-mix(in srgb, var(--SmartThemeBodyColor, #e6e2dc) 20%, var(--SmartThemeBorderColor, transparent)));
   --yte-text: var(--nt-text, var(--SmartThemeBodyColor, #e6e2dc));
   --yte-muted: var(--nt-muted, var(--SmartThemeEmColor, #9e9890));
   --yte-accent: var(--nt-accent, var(--SmartThemeQuoteColor, #c99868));
@@ -329,6 +329,8 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
   border: 1px solid var(--yte-border);
   border-radius: 12px;
   background: var(--yte-bg);
+  -webkit-backdrop-filter: blur(var(--SmartThemeBlurStrength, 10px));
+  backdrop-filter: blur(var(--SmartThemeBlurStrength, 10px));
   color: var(--yte-text);
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
   overflow: hidden;
@@ -983,6 +985,8 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
   border: 1px solid var(--yte-border);
   border-radius: 12px;
   background: var(--yte-bg);
+  -webkit-backdrop-filter: blur(var(--SmartThemeBlurStrength, 10px));
+  backdrop-filter: blur(var(--SmartThemeBlurStrength, 10px));
   color: var(--yte-text);
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
   overflow: hidden;
@@ -1203,5 +1207,21 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
   #yte-favorites-modal .yte-search-input {
     max-width: none;
     width: 100%;
+  }
+}
+
+/* Surgical narrow-screen spacing for English labels (zero impact on Chinese layout) */
+@media (max-width: 520px) {
+  :root[data-yte-lang="en"] #chat .yte-bar-top {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  :root[data-yte-lang="en"] #yte-overview-modal .yte-modal-head,
+  :root[data-yte-lang="en"] #yte-settings-modal .yte-modal-head {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  :root[data-yte-lang="en"] :is(#yte-overview-modal, #yte-settings-modal) .yte-modal-head .yte-btn {
+    padding: 0 8px !important;
   }
 }

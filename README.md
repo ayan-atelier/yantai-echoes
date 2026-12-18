@@ -1,62 +1,79 @@
-# 🎲 砚台 · 重Roll助手 (`yantai-echoes`)
+**English** | [简体中文说明 (README_zh.md)](./README_zh.md)
 
-一个简单、无感的 **SillyTavern（酒馆）重Roll回看、隐藏管理、空回/截断自动重Roll与分支管理插件**。
+# Echoes — Swipe Manager for SillyTavern
 
-## V1.2.0 更新
+![Version](https://img.shields.io/badge/version-1.3.0-c99868)
+![SillyTavern](https://img.shields.io/badge/SillyTavern-1.14.0%2B-4a4a4a)
 
-- **「已隐藏」升级为安全回收站，新增分支永久真删除与全存档一键瘦身**：
-  - **外层楼层工具栏零打扰**：日常看分支依然只有低心理负担的「隐藏本条」，杜绝手机滑手误删；
-  - **单楼回收站真删除**：在单楼管理面板的「已隐藏」页签内，支持对单条已隐藏分支点 **「永久删除」**，或在顶部条点 **「彻底清空 (N · 约 X KB)」** 一键清空本楼普通已隐藏分支；
-  - **设置页全存档一键瘦身**：在「设置 → 存档瘦身」中可实时扫描当前聊天所有楼层的已隐藏分支数量与预计可释放空间，内联二次确认后一键物理清理整个存档；
-  - **多重硬安全锁**：禁止删除本楼最后 1 条或正在生效的当前页；批量清空自动保护所有已收藏/带备注的分支；物理删除后自动修正 `swipe_id`、`swipe_info` 与孤儿指纹，其余分支的收藏、备注与主线正文 100% 不错位。
+> **Browse, star, annotate, hide, reroll, and branch swipes on *any* message in your chat — while staying 100% invisible until you click a swipe counter.**
 
-## V1.1.1 更新
-
-- **隐藏楼层同样支持 `< 页码 >` 切换与原地回看**：用酒馆隐藏眼睛或 `/hide` 隐藏起来的 AI 小剧场楼层，现在同样保留右下角 `< 1/3 >` 页码切换器与底部工具栏（自动过滤酒馆系统欢迎/提示横幅，且空回自动重 Roll 仍严格跳过隐藏楼层防误触发），隐藏状态原地翻页或补 roll 均不会取消隐藏影响主线上下文；
-- **新增「收藏总览」面板与一键跳楼**：在魔法棒菜单（「重Roll 收藏总览」）、任意楼层底部工具栏、单楼「全部」列表与设置页均可一键打开，集中汇总当前对话里所有标星收藏与添加备注的楼层（支持按「全部 / 仅星标 / 含备注 / 隐藏楼层」筛选与关键词搜索），点「跳转查看」自动滚动定位并高亮闪烁直达该楼层对应条目。
-
-## V1.1.0 更新
-
-- **全新独立「重Roll助手设置」页**（同时无缝接入《SillyTavern 伴侣》设置中心「扩展功能 → 重Roll回看加强 → 设置」，也可在任意楼层工具栏或全部列表右上角点「设置」直达）；
-- **新增「空回 / 截断自动重 Roll」**（默认关闭，带多重防烧额度护栏）：
-  - 支持自由配置单楼最大连续重试次数（1 / 2 / 3 / 5 次）、空回与最少正文字数阈值、疑似截断检测（未闭合思考块 / 代码块 / 折叠块 / 半截停句）、可选「必须包含的闭合尾标」与自动隐藏废条；
-  - 手动点停止生成绝不触发，倒计时条支持随时一键「取消」，同一楼达上限自动停手防耗额度。
-- **彻底修复「重 roll 后隐藏其中一条就切不回去 / 点右箭头死循环弹回」的 Bug**：
-  - 隐藏最新一条后在剩余条目上点右箭头 `>` 会直接新 roll 下一条，不再死循环弹回；
-  - 底部工具栏新增直达 **`已隐藏 (N)`** 按钮，点进「已隐藏」页签支持 **「恢复并查看」** 与 **「恢复全部」**；
-  - 顺手修复列表搜索框中文输入法打字中断问题，并补齐预览对「多重审核 / 思考」等中文隐藏块的过滤。
-
-在正常游玩和阅读上文时 **100% 保持酒馆原生无痕外观**（只在楼层右下角保留原生样式的 `< 2/3 >` 页码）；当你主动点击某楼的 `<`、`2/3` 或 `>` 查看时，自动在该楼底部展开极简三排工具栏，让你和朋友在重 roll 几十次并继续往后推进剧情后，依然能随时回去翻看、收藏、备注、隐藏、在旧楼层重 roll 或一键切出平行新分支，**100% 不影响当前存档进度与 AI 上下文**。
+Built by **Ayan Atelier**. Auto-switches between **English** and **Simplified Chinese** based on your SillyTavern language (or switch manually anytime in Settings).
 
 ---
 
-## 一键安装
+## Safe & Non-Destructive by Design
 
-在 SillyTavern 顶部打开 **扩展 (Extensions) -> 安装扩展 (Install extension)**，填入以下 GitHub 仓库地址即可安装：
+- **Zero clutter while reading**: no floating buttons or permanent banners — earlier messages simply keep SillyTavern's native `< 2/3 >` counter.
+- **Non-destructive previews**: flipping or rerolling earlier messages is preview-only (`2/3*`), never silently modifying your active `mes` or `swipe_id`, and automatically restores your active swipe before your next send.
+- **Clean uninstall**: metadata sits quietly inside standard SillyTavern message `extra` / `swipe_info` fields. Disabling or uninstalling leaves your chats completely intact.
+- **100% local**: zero external requests, zero extra API calls unless you explicitly click Reroll (or opt in to Auto-Retry).
 
-```text
-https://github.com/ayan-atelier/yantai-echoes
+---
+
+## Installation
+
+1. In SillyTavern, open **Extensions** → **Install extension**.
+2. Paste this repository URL and install:
+   ```text
+   https://github.com/ayan-atelier/yantai-echoes
+   ```
+3. Reload the page — you're ready to go.
+
+---
+
+## What It Does
+
+### 1. Native-Style Swipe Controls on Earlier Messages
+- Click `<`, `2/3`, or `>` on any past AI message (including `/hide` hidden side-story messages) to reveal a compact inline toolbar right below that message.
+- Clicking `>` at the end of a past message opens the toolbar first instead of firing an accidental API call (toggleable in Settings).
+- **Reroll in place** on any earlier message without touching or deleting any messages that came after it.
+- **Save & Branch**: love an alternate draft from 30 messages ago? One click saves your current chat as-is and opens a brand-new SillyTavern branch starting from that exact swipe.
+
+### 2. Chat-Wide Favorites & Notes (`Favorites`)
+- Star great drafts and attach short notes (e.g. `sweet route`, `alt ending`, `cliffhanger`).
+- Open **Favorites** from the Extensions (Wand) menu, any message toolbar, or Settings to browse every starred/noted swipe across the entire chat:
+  - **By Message / Flat** views (automatically folds multi-message chats into compact chip strips with **Expand All / Collapse All**);
+  - **Newest / Oldest** sort order (remembered automatically);
+  - Filter by **All / Starred / Noted / Hidden msgs**, search by keyword or message #, edit notes inline, and **Jump** directly to any message (auto-loading earlier messages when needed).
+
+### 3. Soft-Hide Trash & Safe Chat Cleanup
+- **Hide** unwanted swipes with zero deletion anxiety — `< / >` automatically skips hidden swipes, and clicking `>` when only hidden swipes remain ahead generates a fresh swipe instead of looping back.
+- Open **All → Hidden** to treat hidden swipes like a per-message trash bin: **Restore & View**, **Restore All**, permanently delete individual swipes, or **Empty Trash** with reclaimed KB preview.
+- In **Settings → Chat Cleanup**, scan the whole chat and permanently purge unprotected hidden swipes in one click.
+- **Hard safety locks**: Echoes never deletes the last remaining swipe on a message, never deletes the active swipe, and automatically protects starred and noted swipes during bulk cleanup.
+
+### 4. Regenerate Protection & Optional Auto-Retry
+- **Protect swipes on Regenerate** (on by default): rescues all previous swipes, stars, and notes whenever you click SillyTavern's Regenerate button.
+- **Auto-Retry on Empty / Truncated** (*off by default*, with strict quota guardrails):
+  - Configurable max consecutive retries per message (`1x / 2x / 3x / 5x`), minimum character threshold (or `Empty only`), cutoff detection (unclosed `<think>`, code blocks, `<details>`, or mid-sentence endings), optional required closing marker, and auto-hide failed swipes.
+  - Never triggers on manual **Stop**, always shows a live countdown bar with one-click **Cancel**, and stops immediately once the per-message cap is reached.
+
+---
+
+## Development & Verification
+
+Zero build step — pure ES Modules.
+
+```bash
+# Unit & i18n dictionary parity tests
+node --test test/echoes.test.mjs
+
+# Real headless Chrome bilingual (EN/ZH) desktop & mobile smoke test
+node test/browser-smoke.mjs
 ```
 
 ---
 
-## 核心特性
+## License & Credits
 
-1. **平时 100% 原生无痕，翻看时自动浮现极简三排工具栏**
-   - 平时阅读时，页面上没有任何多余悬浮窗或突兀按钮，历史楼层右下角与最后一段保持同款 `< 2/3 >`。
-   - 一旦点击某楼的 `<`、`2/3` 或 `>`，该楼底部自动浮现三排快捷栏：
-     - **第 1 排**：`当前 #3/3（仅预览）` + `↩ 回到原路 #2`（或 `✕ 收起`）
-     - **第 2 排**：`[☰ 全部 (N)]` + `[🌿 保存并开启新分支]`
-     - **第 3 排**：`[★ 收藏]` + `[✎ 备注]` + `[🙈 隐藏本条]` + `[🎲 重 roll]`
-2. **100% 存档与上下文安全（无损回看）**
-   - 在历史楼层翻页或重 roll 默认均为**仅预览**（页码显示 `3/3*`），不改动该楼底层生效的 `mes` 与 `swipe_id`。
-   - 继续向下发送消息时自动还原预览，哪怕该楼在预设读取的最近楼层范围内，AI 读取的也始终是你原本选定的路线。
-   - 完美兼容 **酒馆助手 (`JS-Slash-Runner`)** 前端 HTML 状态栏与各类正则美化，翻页与重 roll 秒出状态栏无需手动刷新。
-3. **历史楼层直接重 roll + 防误触保护**
-   - 支持在任意过去的楼层直接点击 `[🎲 重 roll]` 生成新的重 roll 分支，后续所有楼层完好无损。
-   - 历史楼层最后一页点击右箭头 `>` 默认先展开工具栏并高亮提示 `[🎲 重 roll]`，防止手滑误触 API 生成。
-4. **一键「保存并开启新分支」**
-   - 回看旧楼层的某条重 roll（路线 B）心痒想试时，点一下 `[🌿 保存并开启新分支]`，即可将当前完整进度（路线 A）安全保存，并自动以路线 B 为起点创建、打开新的平行分支存档继续往下玩。
-5. **收藏、备注、假删除（隐藏本条）与防误删保护**
-   - 支持给每条重 roll 标星收藏、写简短备注、或一键「隐藏本条」（翻页时自动跳过，随时可在 `全部 -> 已隐藏` 中恢复）。
-   - 自带「重新生成 (Regenerate)」防误删保护，点击菜单重新生成时自动抢救并保留本楼之前所有的重 roll 记录。
+Created by **Ayan Atelier** (`ayan-atelier`). Feedback, bug reports, and locale PRs are welcome on [GitHub Issues](https://github.com/ayan-atelier/yantai-echoes/issues).
