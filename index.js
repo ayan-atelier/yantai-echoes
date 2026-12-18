@@ -10,18 +10,20 @@ import {
   getMessagePurgeableHiddenSwipes,
   getMessageSwipes,
   getSwipeMeta,
+  groupFavoritesByFloor,
   isEchoesEligibleMessage,
   mergeRescuedSwipesOnRegenerate,
   normalizeSettings,
   permanentlyDeleteSwipes,
   purgeChatHiddenSwipes,
   setSwipeMeta,
+  sortFavoriteItems,
   summarizeChatHiddenSwipes,
   summarizeMessageEchoes,
-} from './core.js?v=1.2.0';
+} from './core.js?v=1.2.1';
 
 const EXTENSION_KEY = 'yantai_echoes';
-const ECHOES_VERSION = '1.2.0';
+const ECHOES_VERSION = '1.2.1';
 const CONTROL_KEY = Symbol.for('yantai.control.registry.v1');
 const MODAL_ID = 'yte-overview-modal';
 const FAVORITES_MODAL_ID = 'yte-favorites-modal';
@@ -1757,7 +1759,56 @@ const favoritesModalState = {
   filter: 'all', // 'all' | 'starred' | 'noted' | 'hidden-floor'
   query: '',
   expandedKeys: new Set(),
+  expandedFloors: new Set(),
+  collapsedFloors: new Set(),
+  floorCollapseDefault: null, // 'collapsed' | 'expanded' | null
+  editingNoteKey: '',
+  highlightKey: '',
 };
+
+function saveFavoritesDisplayPref(patch) {
+  const ctx = getCtx();
+  const root = ctx?.extensionSettings;
+  const next = normalizeSettings({ ...getSettings(), ...patch });
+  if (root) {
+    root[EXTENSION_KEY] = { ...next };
+  }
+  saveSettings();
+  return next;
+}
+
+function isFavoritesFloorExpanded(mesId, { hasSearch = false } = {}) {
+  if (hasSearch) return true;
+  if (favoritesModalState.floorCollapseDefault === 'collapsed') {
+    return favoritesModalState.expandedFloors.has(mesId);
+  }
+  return !favoritesModalState.collapsedFloors.has(mesId);
+}
+
+function filterFavoriteItemsByState(items) {
+  const q = favoritesModalState.query.trim().toLowerCase();
+  return (Array.isArray(items) ? items : []).filter(item => {
+    if (favoritesModalState.filter === 'starred' && !item.starred) return false;
+    if (favoritesModalState.filter === 'noted' && !item.note) return false;
+    if (favoritesModalState.filter === 'hidden-floor' && !item.isHiddenFloor) return false;
+    if (q) {
+      const hay = `${item.mesId} #${item.mesId} ${item.number} #${item.number} ${item.charName} ${item.note} ${item.text}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function setFavoritesFloorExpanded(mesId, expanded) {
+  if (favoritesModalState.floorCollapseDefault === 'collapsed') {
+    if (expanded) favoritesModalState.expandedFloors.add(mesId);
+    else favoritesModalState.expandedFloors.delete(mesId);
+  } else if (expanded) {
+    favoritesModalState.collapsedFloors.delete(mesId);
+  } else {
+    favoritesModalState.collapsedFloors.add(mesId);
+  }
+}
 
 async function copyTextWithFallback(text) {
   const str = String(text ?? '');
@@ -1890,8 +1941,83 @@ function openFavoritesOverviewModal({ initialFilter = 'all' } = {}) {
     : 'all';
   favoritesModalState.query = '';
   favoritesModalState.expandedKeys = new Set();
+  favoritesModalState.expandedFloors = new Set();
+  favoritesModalState.collapsedFloors = new Set();
+  favoritesModalState.floorCollapseDefault = null;
+  favoritesModalState.editingNoteKey = '';
+  favoritesModalState.highlightKey = '';
 
   renderFavoritesOverviewModal({ rebuildShell: true });
+}
+
+function renderFavoriteItemCard(item, { chat, inFloorGroup = false } = {}) {
+  const itemKey = `${item.mesId}:${item.swipeId}`;
+  const isExpanded = favoritesModalState.expandedKeys.has(itemKey);
+  const isEditingNote = favoritesModalState.editingNoteKey === itemKey;
+  const isHighlighted = favoritesModalState.highlightKey === itemKey;
+  const { preview, charCount } = extractCleanPreview(item.text);
+  const message = chat[item.mesId];
+
+  const badges = [
+    !inFloorGroup ? `<span class="yte-fav-floor-chip">#${item.mesId} 楼</span>` : '',
+    `<span class="yte-card-num">第 #${item.number}/${item.total} 条</span>`,
+    !inFloorGroup && item.isHiddenFloor ? `<span class="yte-badge yte-badge-hidden">已隐藏楼层</span>` : '',
+    item.isCanonical ? `<span class="yte-badge yte-badge-canonical">当前页</span>` : '',
+    item.starred ? `<span class="yte-badge yte-badge-star"><i class="fa-solid fa-star"></i></span>` : '',
+    item.isHiddenSwipe ? `<span class="yte-badge yte-badge-hidden">已隐藏条目</span>` : '',
+    `<span class="yte-card-chars">${charCount} 字</span>`,
+  ].filter(Boolean).join('');
+
+  const noteBanner = item.note && !isEditingNote
+    ? `<div class="yte-card-note yte-fav-note" data-fav-action="start-edit-note" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}" title="点击修改备注"><i class="fa-solid fa-tag"></i> <span>${esc(item.note)}</span></div>`
+    : '';
+
+  const noteInputRow = isEditingNote
+    ? `<div class="yte-note-inline yte-card-note-editor">
+         <input type="text" class="yte-modal-note-input" data-fav-note-key="${esc(itemKey)}" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}" value="${esc(item.note)}" placeholder="给 #${item.mesId}楼·#${item.number} 加备注（如：甜线/番外/修罗场）…" maxlength="80">
+         <button type="button" class="yte-btn yte-btn-primary" data-fav-action="save-note" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}">保存</button>
+         <button type="button" class="yte-btn" data-fav-action="cancel-note">取消</button>
+       </div>`
+    : '';
+
+  const bodyHtml = isExpanded
+    ? `<div class="yte-card-full mes_text">${formatSwipeTextToHtml(item.mesId, message, item.text, false)}</div>`
+    : `<p class="yte-card-excerpt">${esc(preview)}</p>`;
+
+  return `
+    <article class="yte-card ${item.isCanonical ? 'is-canonical' : ''} ${item.isHiddenFloor ? 'is-hidden-floor' : ''} ${inFloorGroup ? 'is-in-group' : ''} ${isHighlighted ? 'is-fav-highlight' : ''}" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}" data-fav-key="${esc(itemKey)}">
+      <header class="yte-card-head">
+        <div class="yte-card-badges">${badges}</div>
+        <div class="yte-card-tools">
+          <button type="button" class="yte-btn ${item.starred ? 'is-starred' : ''}" data-fav-action="toggle-star" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}" title="${item.starred ? '取消收藏' : '标星收藏'}">
+            <i class="fa-${item.starred ? 'solid' : 'regular'} fa-star"></i>
+          </button>
+          <button type="button" class="yte-btn" data-fav-action="start-edit-note" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}" title="写或改备注">
+            <i class="fa-regular fa-pen-to-square"></i> 备注
+          </button>
+          <button type="button" class="yte-btn" data-fav-action="copy-text" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}" title="复制全文">
+            <i class="fa-regular fa-copy"></i> 复制
+          </button>
+        </div>
+      </header>
+      ${noteBanner}
+      ${noteInputRow}
+      <div class="yte-card-body">${bodyHtml}</div>
+      <footer class="yte-card-foot">
+        <button type="button" class="yte-btn yte-btn-primary" data-fav-action="jump-to-fav" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}" title="直接滚动定位到第 #${item.mesId} 楼并显示第 #${item.number} 条">
+          <i class="fa-solid fa-location-arrow"></i> 跳转查看
+        </button>
+        <button type="button" class="yte-btn" data-fav-action="toggle-expand" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}">
+          <i class="fa-solid fa-chevron-${isExpanded ? 'up' : 'down'}"></i> ${isExpanded ? '收起' : '展开'}
+        </button>
+        ${!inFloorGroup ? `
+          <button type="button" class="yte-btn" data-fav-action="open-floor-overview" data-mesid="${item.mesId}" title="查看第 #${item.mesId} 楼全部 ${item.total} 条可能">
+            <i class="fa-solid fa-layer-group"></i> 本楼全部 (${item.total})
+          </button>
+        ` : ''}
+      </footer>
+    </article>
+  `;
 }
 
 function renderFavoritesOverviewModal({ rebuildShell = false } = {}) {
@@ -1902,6 +2028,10 @@ function renderFavoritesOverviewModal({ rebuildShell = false } = {}) {
     closeFavoritesOverviewModal();
     return;
   }
+
+  const settings = getSettings();
+  const viewMode = settings.favoritesViewMode === 'flat' ? 'flat' : 'grouped';
+  const sortOrder = settings.favoritesSortOrder === 'desc' ? 'desc' : 'asc';
 
   const favData = collectChatFavorites(chat);
   if (favoritesModalState.filter === 'hidden-floor' && favData.hiddenFloorCount === 0) {
@@ -1932,7 +2062,7 @@ function renderFavoritesOverviewModal({ rebuildShell = false } = {}) {
     }
   }
 
-  if (needShell || !modal.querySelector('.yte-modal-list')) {
+  if (needShell || !modal.querySelector('.yte-modal-list') || !modal.querySelector('.yte-fav-organize-bar')) {
     modal.innerHTML = `
       <section class="yte-modal yte-fav-modal" aria-label="收藏总览">
         <header class="yte-modal-head">
@@ -1944,6 +2074,7 @@ function renderFavoritesOverviewModal({ rebuildShell = false } = {}) {
         <div class="yte-modal-toolbar">
           <div class="yte-filter-tabs" role="tablist"></div>
           <input type="search" class="yte-search-input" value="${esc(favoritesModalState.query)}" placeholder="搜索楼层号、备注或正文关键词…">
+          <div class="yte-fav-organize-bar"></div>
         </div>
         <div class="yte-modal-list"></div>
       </section>
@@ -1977,16 +2108,39 @@ function renderFavoritesOverviewModal({ rebuildShell = false } = {}) {
   }
 
   const q = favoritesModalState.query.trim().toLowerCase();
-  const filtered = favData.items.filter(item => {
-    if (favoritesModalState.filter === 'starred' && !item.starred) return false;
-    if (favoritesModalState.filter === 'noted' && !item.note) return false;
-    if (favoritesModalState.filter === 'hidden-floor' && !item.isHiddenFloor) return false;
-    if (q) {
-      const hay = `${item.mesId} #${item.mesId} ${item.number} #${item.number} ${item.charName} ${item.note} ${item.text}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    return true;
-  });
+  const hasSearch = q.length > 0;
+  const filtered = filterFavoriteItemsByState(favData.items);
+
+  const groups = groupFavoritesByFloor(filtered, { sortOrder });
+  if (viewMode === 'grouped' && favoritesModalState.floorCollapseDefault === null) {
+    favoritesModalState.floorCollapseDefault = groups.length > 3 ? 'collapsed' : 'expanded';
+  }
+  const allGroupsExpanded =
+    groups.length > 0 && groups.every(g => isFavoritesFloorExpanded(g.mesId, { hasSearch }));
+
+  const orgBarEl = modal.querySelector('.yte-fav-organize-bar');
+  if (orgBarEl) {
+    orgBarEl.innerHTML = `
+      <div class="yte-fav-seg" role="group" aria-label="收藏视图模式">
+        <button type="button" class="yte-fav-seg-btn ${viewMode === 'grouped' ? 'is-active' : ''}" data-fav-action="set-view" data-view="grouped" title="把同一楼层的收藏合并折叠，一屏浏览多个楼层">
+          <i class="fa-solid fa-folder-tree"></i> 按楼层合并
+        </button>
+        <button type="button" class="yte-fav-seg-btn ${viewMode === 'flat' ? 'is-active' : ''}" data-fav-action="set-view" data-view="flat" title="逐条平铺显示所有收藏">
+          <i class="fa-solid fa-list"></i> 平铺
+        </button>
+      </div>
+      <button type="button" class="yte-btn yte-fav-org-btn" data-fav-action="toggle-sort" title="切换楼层顺序（按最新楼层在前 / 从旧到新）">
+        <i class="fa-solid ${sortOrder === 'desc' ? 'fa-arrow-down-9-1' : 'fa-arrow-up-1-9'}"></i>
+        ${sortOrder === 'desc' ? '最新在前' : '从旧到新'}
+      </button>
+      ${viewMode === 'grouped' && groups.length > 0 && !hasSearch ? `
+        <button type="button" class="yte-btn yte-fav-org-btn" data-fav-action="toggle-all-floors" title="${allGroupsExpanded ? '一键折叠全部楼层组' : '一键展开全部楼层组'}">
+          <i class="fa-solid ${allGroupsExpanded ? 'fa-compress' : 'fa-expand'}"></i>
+          ${allGroupsExpanded ? '全收' : '全展'}
+        </button>
+      ` : ''}
+    `;
+  }
 
   const listEl = modal.querySelector('.yte-modal-list');
   if (!listEl) return;
@@ -2006,57 +2160,58 @@ function renderFavoritesOverviewModal({ rebuildShell = false } = {}) {
     return;
   }
 
-  listEl.innerHTML = filtered.map(item => {
-    const itemKey = `${item.mesId}:${item.swipeId}`;
-    const isExpanded = favoritesModalState.expandedKeys.has(itemKey);
-    const { preview, charCount } = extractCleanPreview(item.text);
-    const message = chat[item.mesId];
+  if (viewMode === 'flat') {
+    const sortedFlat = sortFavoriteItems(filtered, { sortOrder });
+    listEl.innerHTML = sortedFlat
+      .map(item => renderFavoriteItemCard(item, { chat, inFloorGroup: false }))
+      .join('');
+    return;
+  }
 
-    const badges = [
-      `<span class="yte-fav-floor-chip">#${item.mesId} 楼</span>`,
-      `<span class="yte-card-num">第 #${item.number}/${item.total} 条</span>`,
-      item.isHiddenFloor ? `<span class="yte-badge yte-badge-hidden">已隐藏楼层</span>` : '',
-      item.isCanonical ? `<span class="yte-badge yte-badge-canonical">当前页</span>` : '',
-      item.starred ? `<span class="yte-badge yte-badge-star"><i class="fa-solid fa-star"></i></span>` : '',
-      item.isHiddenSwipe ? `<span class="yte-badge yte-badge-hidden">已隐藏条目</span>` : '',
-      `<span class="yte-card-chars">${charCount} 字</span>`,
-    ].filter(Boolean).join('');
-
-    const noteBanner = item.note
-      ? `<div class="yte-card-note yte-fav-note"><i class="fa-solid fa-tag"></i> <span>${esc(item.note)}</span></div>`
+  listEl.innerHTML = groups.map(group => {
+    const floorOpen = isFavoritesFloorExpanded(group.mesId, { hasSearch });
+    const countLabel = `已收 ${group.items.length} 条`;
+    const totalLabel = group.total > 0 ? `/ 共 ${group.total} 条` : '';
+    const chipsHtml = !floorOpen
+      ? `<div class="yte-fav-group-chips">
+          ${group.items.map(item => {
+            const shortNote = item.note
+              ? (item.note.length > 14 ? `${item.note.slice(0, 14)}…` : item.note)
+              : '';
+            return `
+              <button type="button" class="yte-fav-chip-btn ${item.isCanonical ? 'is-canonical' : ''}" data-fav-action="open-floor-item" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}" title="展开第 #${item.mesId} 楼并定位到第 #${item.number} 条">
+                ${item.starred ? '<i class="fa-solid fa-star yte-fav-chip-star"></i>' : '<i class="fa-solid fa-tag yte-fav-chip-tag"></i>'}
+                <span>#${item.number}</span>
+                ${shortNote ? `<span class="yte-fav-chip-note">${esc(shortNote)}</span>` : ''}
+              </button>
+            `;
+          }).join('')}
+        </div>`
       : '';
 
-    const bodyHtml = isExpanded
-      ? `<div class="yte-card-full mes_text">${formatSwipeTextToHtml(item.mesId, message, item.text, false)}</div>`
-      : `<p class="yte-card-excerpt">${esc(preview)}</p>`;
+    const bodyHtml = floorOpen
+      ? `<div class="yte-fav-group-body">
+          ${group.items.map(item => renderFavoriteItemCard(item, { chat, inFloorGroup: true })).join('')}
+        </div>`
+      : '';
 
     return `
-      <article class="yte-card ${item.isCanonical ? 'is-canonical' : ''} ${item.isHiddenFloor ? 'is-hidden-floor' : ''}" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}">
-        <header class="yte-card-head">
-          <div class="yte-card-badges">${badges}</div>
-          <div class="yte-card-tools">
-            <button type="button" class="yte-btn ${item.starred ? 'is-starred' : ''}" data-fav-action="toggle-star" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}" title="${item.starred ? '取消收藏' : '标星收藏'}">
-              <i class="fa-${item.starred ? 'solid' : 'regular'} fa-star"></i>
-            </button>
-            <button type="button" class="yte-btn" data-fav-action="copy-text" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}" title="复制全文">
-              <i class="fa-regular fa-copy"></i> 复制
-            </button>
-          </div>
+      <section class="yte-fav-group ${floorOpen ? 'is-open' : 'is-collapsed'} ${group.isHiddenFloor ? 'is-hidden-floor' : ''}" data-fav-floor="${group.mesId}">
+        <header class="yte-fav-group-head">
+          <button type="button" class="yte-fav-group-toggle" data-fav-action="toggle-floor" data-mesid="${group.mesId}" aria-expanded="${floorOpen ? 'true' : 'false'}">
+            <i class="fa-solid fa-chevron-${floorOpen ? 'down' : 'right'} yte-fav-group-caret"></i>
+            <span class="yte-fav-floor-chip">#${group.mesId} 楼</span>
+            <span class="yte-fav-group-count">${countLabel}</span>
+            ${totalLabel ? `<span class="yte-fav-group-total">${totalLabel}</span>` : ''}
+            ${group.isHiddenFloor ? '<span class="yte-badge yte-badge-hidden">已隐藏楼层</span>' : ''}
+          </button>
+          <button type="button" class="yte-btn yte-fav-group-all-btn" data-fav-action="open-floor-overview" data-mesid="${group.mesId}" title="查看第 #${group.mesId} 楼全部 ${group.total} 条可能">
+            <i class="fa-solid fa-layer-group"></i> 本楼 (${group.total})
+          </button>
         </header>
-        ${noteBanner}
-        <div class="yte-card-body">${bodyHtml}</div>
-        <footer class="yte-card-foot">
-          <button type="button" class="yte-btn yte-btn-primary" data-fav-action="jump-to-fav" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}" title="直接滚动定位到第 #${item.mesId} 楼并显示第 #${item.number} 条">
-            <i class="fa-solid fa-location-arrow"></i> 跳转查看
-          </button>
-          <button type="button" class="yte-btn" data-fav-action="toggle-expand" data-mesid="${item.mesId}" data-swipeid="${item.swipeId}">
-            <i class="fa-solid fa-chevron-${isExpanded ? 'up' : 'down'}"></i> ${isExpanded ? '收起' : '展开'}
-          </button>
-          <button type="button" class="yte-btn" data-fav-action="open-floor-overview" data-mesid="${item.mesId}" title="查看第 #${item.mesId} 楼全部 ${item.total} 条可能">
-            <i class="fa-solid fa-layer-group"></i> 本楼全部 (${item.total})
-          </button>
-        </footer>
-      </article>
+        ${chipsHtml}
+        ${bodyHtml}
+      </section>
     `;
   }).join('');
 }
@@ -2069,6 +2224,31 @@ function onFavoritesModalInput(event) {
 }
 
 function onFavoritesModalKeyDown(event) {
+  const noteInput = event.target?.closest?.('.yte-modal-note-input');
+  if (noteInput) {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      const mesId = Number(noteInput.dataset.mesid);
+      const swipeId = Number(noteInput.dataset.swipeid);
+      const ctx = getCtx();
+      const message = ctx?.chat?.[mesId];
+      if (message && Number.isInteger(mesId) && Number.isInteger(swipeId)) {
+        setSwipeMeta(message, swipeId, { note: noteInput.value || '' });
+        persistChatQuietly();
+        favoritesModalState.editingNoteKey = '';
+        decorateMessageElement(mesId);
+        renderFavoritesOverviewModal({ rebuildShell: false });
+      }
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      favoritesModalState.editingNoteKey = '';
+      renderFavoritesOverviewModal({ rebuildShell: false });
+      return;
+    }
+  }
   if (event.key === 'Escape') {
     event.preventDefault();
     closeFavoritesOverviewModal();
@@ -2092,16 +2272,89 @@ async function onFavoritesModalClick(event) {
   }
   if (action === 'filter') {
     favoritesModalState.filter = btn.dataset.filter || 'all';
+    favoritesModalState.editingNoteKey = '';
+    renderFavoritesOverviewModal({ rebuildShell: false });
+    return;
+  }
+  if (action === 'set-view') {
+    const nextView = btn.dataset.view === 'flat' ? 'flat' : 'grouped';
+    favoritesModalState.editingNoteKey = '';
+    favoritesModalState.highlightKey = '';
+    saveFavoritesDisplayPref({ favoritesViewMode: nextView });
+    renderFavoritesOverviewModal({ rebuildShell: false });
+    return;
+  }
+  if (action === 'toggle-sort') {
+    const curOrder = getSettings().favoritesSortOrder === 'desc' ? 'desc' : 'asc';
+    const nextOrder = curOrder === 'desc' ? 'asc' : 'desc';
+    saveFavoritesDisplayPref({ favoritesSortOrder: nextOrder });
+    renderFavoritesOverviewModal({ rebuildShell: false });
+    return;
+  }
+  if (action === 'toggle-all-floors') {
+    const ctx = getCtx();
+    const favData = collectChatFavorites(ctx?.chat);
+    const groups = groupFavoritesByFloor(filterFavoriteItemsByState(favData.items));
+    const allOpen = groups.length > 0 && groups.every(g => isFavoritesFloorExpanded(g.mesId, { hasSearch: false }));
+    favoritesModalState.floorCollapseDefault = allOpen ? 'collapsed' : 'expanded';
+    favoritesModalState.expandedFloors.clear();
+    favoritesModalState.collapsedFloors.clear();
+    favoritesModalState.highlightKey = '';
+    renderFavoritesOverviewModal({ rebuildShell: false });
+    return;
+  }
+  if (action === 'cancel-note') {
+    favoritesModalState.editingNoteKey = '';
     renderFavoritesOverviewModal({ rebuildShell: false });
     return;
   }
 
   const mesId = Number(btn.dataset.mesid);
   const swipeId = Number(btn.dataset.swipeid);
+  if (action === 'toggle-floor') {
+    if (!Number.isInteger(mesId)) return;
+    const isOpenNow = isFavoritesFloorExpanded(mesId, { hasSearch: false });
+    setFavoritesFloorExpanded(mesId, !isOpenNow);
+    favoritesModalState.highlightKey = '';
+    renderFavoritesOverviewModal({ rebuildShell: false });
+    return;
+  }
+  if (action === 'open-floor-item') {
+    if (!Number.isInteger(mesId) || !Number.isInteger(swipeId)) return;
+    const key = `${mesId}:${swipeId}`;
+    setFavoritesFloorExpanded(mesId, true);
+    favoritesModalState.highlightKey = key;
+    renderFavoritesOverviewModal({ rebuildShell: false });
+    const targetCard = document.querySelector(`#${FAVORITES_MODAL_ID} .yte-card[data-fav-key="${key}"]`);
+    targetCard?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+    return;
+  }
+
   const ctx = getCtx();
   const message = ctx?.chat?.[mesId];
   if (!message || !Number.isInteger(mesId)) return;
 
+  if (action === 'start-edit-note') {
+    const key = `${mesId}:${swipeId}`;
+    favoritesModalState.editingNoteKey = key;
+    renderFavoritesOverviewModal({ rebuildShell: false });
+    const input = document.querySelector(`#${FAVORITES_MODAL_ID} .yte-modal-note-input[data-fav-note-key="${key}"]`);
+    if (input) {
+      input.focus();
+      input.select();
+    }
+    return;
+  }
+  if (action === 'save-note') {
+    const key = `${mesId}:${swipeId}`;
+    const input = document.querySelector(`#${FAVORITES_MODAL_ID} .yte-modal-note-input[data-fav-note-key="${key}"]`);
+    setSwipeMeta(message, swipeId, { note: input ? input.value : '' });
+    persistChatQuietly();
+    favoritesModalState.editingNoteKey = '';
+    decorateMessageElement(mesId);
+    renderFavoritesOverviewModal({ rebuildShell: false });
+    return;
+  }
   if (action === 'toggle-expand') {
     const key = `${mesId}:${swipeId}`;
     if (favoritesModalState.expandedKeys.has(key)) {

@@ -576,7 +576,185 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
 }
 
 #yte-favorites-modal .yte-fav-note {
-  cursor: default;
+  cursor: pointer;
+}
+
+#yte-favorites-modal .yte-fav-organize-bar {
+  flex: 1 0 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+#yte-favorites-modal .yte-fav-seg {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--yte-border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--yte-bg) 55%, transparent);
+}
+
+#yte-favorites-modal .yte-fav-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px !important;
+  min-height: 26px !important;
+  padding: 0 9px !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent;
+  color: var(--yte-muted);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#yte-favorites-modal .yte-fav-seg-btn.is-active {
+  background: color-mix(in srgb, var(--yte-accent) 18%, transparent);
+  color: var(--yte-text);
+  font-weight: 600;
+}
+
+#yte-favorites-modal .yte-fav-org-btn {
+  height: 26px !important;
+  min-height: 26px !important;
+  padding: 0 9px !important;
+  font-size: 12px !important;
+}
+
+#yte-favorites-modal .yte-fav-group {
+  border: 1px solid var(--yte-border);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--yte-panel) 54%, transparent);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+#yte-favorites-modal .yte-fav-group.is-open {
+  border-color: color-mix(in srgb, var(--yte-accent) 45%, var(--yte-border));
+}
+
+#yte-favorites-modal .yte-fav-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: color-mix(in srgb, var(--yte-panel) 72%, transparent);
+}
+
+#yte-favorites-modal .yte-fav-group.is-open .yte-fav-group-head {
+  border-bottom: 1px solid var(--yte-border);
+}
+
+#yte-favorites-modal .yte-fav-group-toggle {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 4px !important;
+  margin: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  color: var(--yte-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+#yte-favorites-modal .yte-fav-group-caret {
+  width: 12px;
+  font-size: 11px;
+  color: var(--yte-muted);
+  text-align: center;
+  flex: none;
+}
+
+#yte-favorites-modal .yte-fav-group-count {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--yte-text);
+}
+
+#yte-favorites-modal .yte-fav-group-total {
+  font-size: 11.5px;
+  color: var(--yte-muted);
+}
+
+#yte-favorites-modal .yte-fav-group-all-btn {
+  flex: none;
+  height: 25px !important;
+  min-height: 25px !important;
+  padding: 0 8px !important;
+  font-size: 11.5px !important;
+}
+
+#yte-favorites-modal .yte-fav-group-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 10px 9px 28px;
+}
+
+#yte-favorites-modal .yte-fav-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  height: 24px !important;
+  min-height: 24px !important;
+  padding: 0 8px !important;
+  border: 1px solid var(--yte-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--yte-bg) 72%, transparent);
+  color: var(--yte-text);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+#yte-favorites-modal .yte-fav-chip-btn.is-canonical {
+  border-color: color-mix(in srgb, var(--yte-accent) 60%, var(--yte-border));
+}
+
+#yte-favorites-modal .yte-fav-chip-star {
+  color: var(--yte-star);
+  font-size: 10px;
+}
+
+#yte-favorites-modal .yte-fav-chip-tag {
+  color: var(--yte-accent);
+  font-size: 10px;
+}
+
+#yte-favorites-modal .yte-fav-chip-note {
+  color: var(--yte-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 130px;
+}
+
+#yte-favorites-modal .yte-fav-group-body {
+  padding: 8px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#yte-favorites-modal .yte-card.is-in-group {
+  background: color-mix(in srgb, var(--yte-bg) 68%, transparent);
+}
+
+#yte-favorites-modal .yte-card.is-fav-highlight {
+  border-color: var(--yte-accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--yte-accent) 40%, transparent);
 }
 
 :is(#yte-overview-modal, #yte-favorites-modal) .yte-card-note i {

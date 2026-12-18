@@ -14,6 +14,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   autoRetryMaxAttempts: 2,
   autoRetryHideFailed: true,
   autoRetryDelayMs: 1200,
+  favoritesViewMode: 'grouped', // 'grouped' | 'flat'
+  favoritesSortOrder: 'asc', // 'asc' | 'desc'
 });
 
 export function normalizeSettings(raw = {}) {
@@ -38,6 +40,8 @@ export function normalizeSettings(raw = {}) {
     autoRetryMaxAttempts: clampInt(src.autoRetryMaxAttempts, 1, 5, DEFAULT_SETTINGS.autoRetryMaxAttempts),
     autoRetryHideFailed: pickBool(src.autoRetryHideFailed, DEFAULT_SETTINGS.autoRetryHideFailed),
     autoRetryDelayMs: clampInt(src.autoRetryDelayMs, 300, 5000, DEFAULT_SETTINGS.autoRetryDelayMs),
+    favoritesViewMode: src.favoritesViewMode === 'flat' ? 'flat' : 'grouped',
+    favoritesSortOrder: src.favoritesSortOrder === 'desc' ? 'desc' : 'asc',
   };
 }
 
@@ -222,6 +226,66 @@ export function collectChatFavorites(chat) {
     hiddenFloorCount,
     items,
   };
+}
+
+/**
+ * Sort flat favorite/noted swipe items by floor (`asc` or `desc`), keeping swipe index
+ * ascending within the same floor for natural reading order.
+ * @param {Array<object>} items
+ * @param {{ sortOrder?: 'asc' | 'desc' }} [options]
+ */
+export function sortFavoriteItems(items, { sortOrder = 'asc' } = {}) {
+  const list = Array.isArray(items) ? [...items] : [];
+  const dir = sortOrder === 'desc' ? -1 : 1;
+  list.sort((a, b) => {
+    const floorDiff = (Number(a?.mesId || 0) - Number(b?.mesId || 0)) * dir;
+    if (floorDiff !== 0) return floorDiff;
+    return Number(a?.swipeId || 0) - Number(b?.swipeId || 0);
+  });
+  return list;
+}
+
+/**
+ * Group favorite/noted swipe items by floor (`mesId`) for clean collapsible overview cards.
+ * @param {Array<object>} items
+ * @param {{ sortOrder?: 'asc' | 'desc' }} [options]
+ */
+export function groupFavoritesByFloor(items, { sortOrder = 'asc' } = {}) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const byFloor = new Map();
+
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const mesId = Number(item.mesId);
+    if (!Number.isInteger(mesId)) continue;
+    let group = byFloor.get(mesId);
+    if (!group) {
+      group = {
+        mesId,
+        total: Number(item.total || 0),
+        charName: String(item.charName || ''),
+        isHiddenFloor: Boolean(item.isHiddenFloor),
+        starredCount: 0,
+        notedCount: 0,
+        hasCanonical: false,
+        items: [],
+      };
+      byFloor.set(mesId, group);
+    }
+    group.items.push(item);
+    if (item.starred) group.starredCount += 1;
+    if (item.note) group.notedCount += 1;
+    if (item.isCanonical) group.hasCanonical = true;
+    if (Number(item.total || 0) > group.total) group.total = Number(item.total || 0);
+  }
+
+  const groups = Array.from(byFloor.values());
+  const dir = sortOrder === 'desc' ? -1 : 1;
+  for (const g of groups) {
+    g.items.sort((a, b) => Number(a.swipeId || 0) - Number(b.swipeId || 0));
+  }
+  groups.sort((a, b) => (a.mesId - b.mesId) * dir);
+  return groups;
 }
 
 /**

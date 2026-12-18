@@ -11,6 +11,7 @@ import {
   formatByteSize,
   getMessagePurgeableHiddenSwipes,
   getSwipeMeta,
+  groupFavoritesByFloor,
   hashSwipeText,
   isEchoesEligibleMessage,
   mergeRescuedSwipesOnRegenerate,
@@ -18,6 +19,7 @@ import {
   permanentlyDeleteSwipes,
   purgeChatHiddenSwipes,
   setSwipeMeta,
+  sortFavoriteItems,
   summarizeChatHiddenSwipes,
   summarizeMessageEchoes,
 } from '../core.js';
@@ -429,4 +431,66 @@ test('v1.2.0 getMessagePurgeableHiddenSwipes & purgeChatHiddenSwipes clean chat-
   assert.equal(afterStats.purgeableCount, 0);
   assert.equal(afterStats.skippedProtectedCount, 3);
 });
+
+test('v1.2.1 groupFavoritesByFloor merges same-floor favorites, supports asc/desc sort, and preserves view prefs', () => {
+  const defaults = normalizeSettings({});
+  assert.equal(defaults.favoritesViewMode, 'grouped');
+  assert.equal(defaults.favoritesSortOrder, 'asc');
+  assert.equal(normalizeSettings({ favoritesViewMode: 'flat', favoritesSortOrder: 'desc' }).favoritesViewMode, 'flat');
+  assert.equal(normalizeSettings({ favoritesViewMode: 'flat', favoritesSortOrder: 'desc' }).favoritesSortOrder, 'desc');
+  assert.equal(normalizeSettings({ favoritesViewMode: 'bogus', favoritesSortOrder: 'bogus' }).favoritesViewMode, 'grouped');
+
+  const floor216 = {
+    name: '月',
+    is_user: false,
+    is_system: true,
+    mes: '条4',
+    swipe_id: 3,
+    swipes: ['条1', '条2', '条3', '条4', '条5', '条6'],
+    swipe_info: [{}, {}, {}, {}, {}, {}],
+  };
+  setSwipeMeta(floor216, 0, { starred: true });
+  setSwipeMeta(floor216, 3, { starred: true, note: '番外甜线' });
+  setSwipeMeta(floor216, 5, { starred: true });
+
+  const floor222 = {
+    name: '月',
+    is_user: false,
+    is_system: false,
+    mes: '条2',
+    swipe_id: 1,
+    swipes: ['条1', '条2'],
+    swipe_info: [{}, {}],
+  };
+  setSwipeMeta(floor222, 1, { starred: true, note: '反转结局' });
+
+  const chat = [
+    { name: '月', is_user: false, mes: '开场白' },
+    floor216,
+    { name: '我', is_user: true, mes: '用户发言' },
+    floor222,
+  ];
+
+  const fav = collectChatFavorites(chat);
+  assert.equal(fav.totalCount, 4);
+  assert.equal(fav.floorCount, 2);
+
+  const ascGroups = groupFavoritesByFloor(fav.items, { sortOrder: 'asc' });
+  assert.equal(ascGroups.length, 2);
+  assert.equal(ascGroups[0].mesId, 1);
+  assert.equal(ascGroups[0].items.length, 3);
+  assert.deepEqual(ascGroups[0].items.map(i => i.number), [1, 4, 6]);
+  assert.equal(ascGroups[0].isHiddenFloor, true);
+  assert.equal(ascGroups[0].notedCount, 1);
+  assert.equal(ascGroups[1].mesId, 3);
+  assert.equal(ascGroups[1].items.length, 1);
+
+  const descGroups = groupFavoritesByFloor(fav.items, { sortOrder: 'desc' });
+  assert.deepEqual(descGroups.map(g => g.mesId), [3, 1]);
+  assert.deepEqual(descGroups[1].items.map(i => i.number), [1, 4, 6], '倒序楼层组内条目仍保持自然顺序 #1 -> #4 -> #6');
+
+  const descFlat = sortFavoriteItems(fav.items, { sortOrder: 'desc' });
+  assert.deepEqual(descFlat.map(i => `${i.mesId}:${i.number}`), ['3:2', '1:1', '1:4', '1:6']);
+});
+
 
