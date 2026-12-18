@@ -181,6 +181,28 @@ export function isEchoesEligibleMessage(mesId, message) {
  * (including hidden AI story floors), ordered cleanly by floor & swipe index.
  * @param {Array<object>} chat
  */
+export function getFloorNote(message) {
+  if (!message || typeof message !== 'object') return '';
+  const raw = message?.extra?.yantai_echoes_floor_note;
+  return typeof raw === 'string' ? raw.trim().slice(0, 60) : '';
+}
+
+export function setFloorNote(message, rawNote = '') {
+  if (!message || typeof message !== 'object') return '';
+  const clean = String(rawNote ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  if (!clean) {
+    if (message.extra && typeof message.extra === 'object') {
+      delete message.extra.yantai_echoes_floor_note;
+    }
+    return '';
+  }
+  if (!message.extra || typeof message.extra !== 'object') {
+    message.extra = {};
+  }
+  message.extra.yantai_echoes_floor_note = clean;
+  return clean;
+}
+
 export function collectChatFavorites(chat) {
   const items = [];
   let starredCount = 0;
@@ -197,6 +219,8 @@ export function collectChatFavorites(chat) {
     if (!isEchoesEligibleMessage(mesId, message)) continue;
     const summary = summarizeMessageEchoes(message);
     if (summary.total === 0) continue;
+
+    const floorNote = getFloorNote(message);
 
     for (const item of summary.items) {
       if (!item.meta.starred && !item.meta.note) continue;
@@ -216,6 +240,7 @@ export function collectChatFavorites(chat) {
         isHiddenSwipe: Boolean(item.meta.hidden),
         starred: Boolean(item.meta.starred),
         note: item.meta.note,
+        floorNote,
         updatedAt: item.meta.updatedAt || 0,
         text: item.text,
         charName: String(message.name || ''),
@@ -270,6 +295,7 @@ export function groupFavoritesByFloor(items, { sortOrder = 'asc' } = {}) {
         mesId,
         total: Number(item.total || 0),
         charName: String(item.charName || ''),
+        floorNote: String(item.floorNote || ''),
         isHiddenFloor: Boolean(item.isHiddenFloor),
         starredCount: 0,
         notedCount: 0,
@@ -278,6 +304,7 @@ export function groupFavoritesByFloor(items, { sortOrder = 'asc' } = {}) {
       };
       byFloor.set(mesId, group);
     }
+    if (!group.floorNote && item.floorNote) group.floorNote = String(item.floorNote);
     group.items.push(item);
     if (item.starred) group.starredCount += 1;
     if (item.note) group.notedCount += 1;

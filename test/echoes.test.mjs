@@ -9,6 +9,7 @@ import {
   findAdjacentVisibleSwipeId,
   findDirectionalVisibleSwipeId,
   formatByteSize,
+  getFloorNote,
   getMessagePurgeableHiddenSwipes,
   getSwipeMeta,
   groupFavoritesByFloor,
@@ -18,6 +19,7 @@ import {
   normalizeSettings,
   permanentlyDeleteSwipes,
   purgeChatHiddenSwipes,
+  setFloorNote,
   setSwipeMeta,
   sortFavoriteItems,
   summarizeChatHiddenSwipes,
@@ -498,6 +500,33 @@ test('v1.2.1 groupFavoritesByFloor merges same-floor favorites, supports asc/des
 
   const descFlat = sortFavoriteItems(fav.items, { sortOrder: 'desc' });
   assert.deepEqual(descFlat.map(i => `${i.mesId}:${i.number}`), ['3:2', '1:1', '1:4', '1:6']);
+});
+
+test('v1.3.1 getFloorNote / setFloorNote persist per-floor title and propagate into grouped favorites', () => {
+  const floor = {
+    name: '月',
+    is_user: false,
+    is_system: false,
+    mes: '正文',
+    swipe_id: 0,
+    swipes: ['正文A', '正文B'],
+    swipe_info: [{}, {}],
+  };
+  setSwipeMeta(floor, 0, { starred: true });
+  assert.equal(getFloorNote(floor), '');
+
+  assert.equal(setFloorNote(floor, '  订婚宴  修罗场  '), '订婚宴 修罗场');
+  assert.equal(getFloorNote(floor), '订婚宴 修罗场');
+
+  const chat = [{ name: '月', is_user: false, mes: '开场白' }, floor];
+  const fav = collectChatFavorites(chat);
+  assert.equal(fav.items[0].floorNote, '订婚宴 修罗场');
+  const groups = groupFavoritesByFloor(fav.items);
+  assert.equal(groups[0].floorNote, '订婚宴 修罗场');
+
+  assert.equal(setFloorNote(floor, '   '), '');
+  assert.equal(getFloorNote(floor), '');
+  assert.equal('yantai_echoes_floor_note' in (floor.extra || {}), false);
 });
 
 test('v1.3.0 i18n locale dictionaries have 100% key parity, matching placeholders, valid plurals, and zero stray CJK in en', () => {

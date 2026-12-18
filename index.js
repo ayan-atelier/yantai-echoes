@@ -7,6 +7,7 @@ import {
   findAdjacentVisibleSwipeId,
   findDirectionalVisibleSwipeId,
   formatByteSize,
+  getFloorNote,
   getMessagePurgeableHiddenSwipes,
   getMessageSwipes,
   getSwipeMeta,
@@ -16,19 +17,20 @@ import {
   normalizeSettings,
   permanentlyDeleteSwipes,
   purgeChatHiddenSwipes,
+  setFloorNote,
   setSwipeMeta,
   sortFavoriteItems,
   summarizeChatHiddenSwipes,
   summarizeMessageEchoes,
-} from './core.js?v=1.3.0';
+} from './core.js?v=1.3.1';
 import {
   getActiveLang,
   syncActiveLang,
   t,
-} from './i18n.js?v=1.3.0';
+} from './i18n.js?v=1.3.1';
 
 const EXTENSION_KEY = 'yantai_echoes';
-const ECHOES_VERSION = '1.3.0';
+const ECHOES_VERSION = '1.3.1';
 const CONTROL_KEY = Symbol.for('yantai.control.registry.v1');
 const MODAL_ID = 'yte-overview-modal';
 const FAVORITES_MODAL_ID = 'yte-favorites-modal';
@@ -1796,6 +1798,7 @@ const favoritesModalState = {
   collapsedFloors: new Set(),
   floorCollapseDefault: null, // 'collapsed' | 'expanded' | null
   editingNoteKey: '',
+  editingFloorNoteMesId: -1,
   highlightKey: '',
 };
 
@@ -1825,7 +1828,7 @@ function filterFavoriteItemsByState(items) {
     if (favoritesModalState.filter === 'noted' && !item.note) return false;
     if (favoritesModalState.filter === 'hidden-floor' && !item.isHiddenFloor) return false;
     if (q) {
-      const hay = `${item.mesId} #${item.mesId} ${item.number} #${item.number} ${item.charName} ${item.note} ${item.text}`.toLowerCase();
+      const hay = `${item.mesId} #${item.mesId} ${item.number} #${item.number} ${item.charName} ${item.floorNote || ''} ${item.note} ${item.text}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -1978,6 +1981,7 @@ function openFavoritesOverviewModal({ initialFilter = 'all' } = {}) {
   favoritesModalState.collapsedFloors = new Set();
   favoritesModalState.floorCollapseDefault = null;
   favoritesModalState.editingNoteKey = '';
+  favoritesModalState.editingFloorNoteMesId = -1;
   favoritesModalState.highlightKey = '';
 
   renderFavoritesOverviewModal({ rebuildShell: true });
@@ -1993,6 +1997,7 @@ function renderFavoriteItemCard(item, { chat, inFloorGroup = false } = {}) {
 
   const badges = [
     !inFloorGroup ? `<span class="yte-fav-floor-chip">${esc(t('favorites.floorChip', { mesId: item.mesId }))}</span>` : '',
+    !inFloorGroup && item.floorNote ? `<span class="yte-fav-floor-title" title="${esc(item.floorNote)}">${esc(item.floorNote)}</span>` : '',
     `<span class="yte-card-num">${esc(t('favorites.swipeNum', { num: item.number, total: item.total }))}</span>`,
     !inFloorGroup && item.isHiddenFloor ? `<span class="yte-badge yte-badge-hidden">${esc(t('dock.hiddenFloorTag'))}</span>` : '',
     item.isCanonical ? `<span class="yte-badge yte-badge-canonical">${esc(t('overview.badgeCanonical'))}</span>` : '',
@@ -2203,8 +2208,16 @@ function renderFavoritesOverviewModal({ rebuildShell = false } = {}) {
 
   listEl.innerHTML = groups.map(group => {
     const floorOpen = isFavoritesFloorExpanded(group.mesId, { hasSearch });
+    const isEditingFloorNote = favoritesModalState.editingFloorNoteMesId === group.mesId;
     const countLabel = t('favorites.groupCount', { count: group.items.length });
     const totalLabel = group.total > 0 ? t('favorites.groupTotal', { total: group.total }) : '';
+    const floorNoteEditorHtml = isEditingFloorNote
+      ? `<div class="yte-note-inline yte-fav-floor-note-editor">
+          <input type="text" class="yte-modal-floor-note-input" data-fav-floor-note-mesid="${group.mesId}" value="${esc(group.floorNote)}" placeholder="${esc(t('favorites.floorNotePlaceholder', { mesId: group.mesId }))}" maxlength="60">
+          <button type="button" class="yte-btn yte-btn-primary" data-fav-action="save-floor-note" data-mesid="${group.mesId}">${esc(t('common.save'))}</button>
+          <button type="button" class="yte-btn" data-fav-action="cancel-floor-note">${esc(t('common.cancel'))}</button>
+        </div>`
+      : '';
     const chipsHtml = !floorOpen
       ? `<div class="yte-fav-group-chips">
           ${group.items.map(item => {
@@ -2234,14 +2247,21 @@ function renderFavoritesOverviewModal({ rebuildShell = false } = {}) {
           <button type="button" class="yte-fav-group-toggle" data-fav-action="toggle-floor" data-mesid="${group.mesId}" aria-expanded="${floorOpen ? 'true' : 'false'}">
             <i class="fa-solid fa-chevron-${floorOpen ? 'down' : 'right'} yte-fav-group-caret"></i>
             <span class="yte-fav-floor-chip">${esc(t('favorites.floorChip', { mesId: group.mesId }))}</span>
+            ${group.floorNote ? `<span class="yte-fav-floor-title" title="${esc(group.floorNote)}">${esc(group.floorNote)}</span>` : ''}
             <span class="yte-fav-group-count">${esc(countLabel)}</span>
             ${totalLabel ? `<span class="yte-fav-group-total">${esc(totalLabel)}</span>` : ''}
             ${group.isHiddenFloor ? `<span class="yte-badge yte-badge-hidden">${esc(t('dock.hiddenFloorTag'))}</span>` : ''}
           </button>
-          <button type="button" class="yte-btn yte-fav-group-all-btn" data-fav-action="open-floor-overview" data-mesid="${group.mesId}" title="${esc(t('favorites.floorAllTitle', { mesId: group.mesId, total: group.total }))}">
-            <i class="fa-solid fa-layer-group"></i> ${esc(t('favorites.groupAllBtn', { total: group.total }))}
-          </button>
+          <div class="yte-fav-group-actions">
+            <button type="button" class="yte-btn yte-fav-floor-note-btn ${group.floorNote ? 'is-active' : ''}" data-fav-action="start-edit-floor-note" data-mesid="${group.mesId}" title="${esc(group.floorNote ? t('favorites.floorNoteEditTitle', { mesId: group.mesId }) : t('favorites.floorNoteBtnTitle', { mesId: group.mesId }))}">
+              <i class="fa-regular fa-pen-to-square"></i>
+            </button>
+            <button type="button" class="yte-btn yte-fav-group-all-btn" data-fav-action="open-floor-overview" data-mesid="${group.mesId}" title="${esc(t('favorites.floorAllTitle', { mesId: group.mesId, total: group.total }))}">
+              <i class="fa-solid fa-layer-group"></i> ${esc(t('favorites.groupAllBtn', { total: group.total }))}
+            </button>
+          </div>
         </header>
+        ${floorNoteEditorHtml}
         ${chipsHtml}
         ${bodyHtml}
       </section>
@@ -2257,6 +2277,29 @@ function onFavoritesModalInput(event) {
 }
 
 function onFavoritesModalKeyDown(event) {
+  const floorNoteInput = event.target?.closest?.('.yte-modal-floor-note-input');
+  if (floorNoteInput) {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      const mesId = Number(floorNoteInput.dataset.favFloorNoteMesid);
+      const ctx = getCtx();
+      const message = ctx?.chat?.[mesId];
+      if (message && Number.isInteger(mesId)) {
+        setFloorNote(message, floorNoteInput.value || '');
+        persistChatQuietly();
+        favoritesModalState.editingFloorNoteMesId = -1;
+        renderFavoritesOverviewModal({ rebuildShell: false });
+      }
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      favoritesModalState.editingFloorNoteMesId = -1;
+      renderFavoritesOverviewModal({ rebuildShell: false });
+      return;
+    }
+  }
   const noteInput = event.target?.closest?.('.yte-modal-note-input');
   if (noteInput) {
     if (event.key === 'Enter') {
@@ -2306,12 +2349,14 @@ async function onFavoritesModalClick(event) {
   if (action === 'filter') {
     favoritesModalState.filter = btn.dataset.filter || 'all';
     favoritesModalState.editingNoteKey = '';
+    favoritesModalState.editingFloorNoteMesId = -1;
     renderFavoritesOverviewModal({ rebuildShell: false });
     return;
   }
   if (action === 'set-view') {
     const nextView = btn.dataset.view === 'flat' ? 'flat' : 'grouped';
     favoritesModalState.editingNoteKey = '';
+    favoritesModalState.editingFloorNoteMesId = -1;
     favoritesModalState.highlightKey = '';
     saveFavoritesDisplayPref({ favoritesViewMode: nextView });
     renderFavoritesOverviewModal({ rebuildShell: false });
@@ -2341,6 +2386,11 @@ async function onFavoritesModalClick(event) {
     renderFavoritesOverviewModal({ rebuildShell: false });
     return;
   }
+  if (action === 'cancel-floor-note') {
+    favoritesModalState.editingFloorNoteMesId = -1;
+    renderFavoritesOverviewModal({ rebuildShell: false });
+    return;
+  }
 
   const mesId = Number(btn.dataset.mesid);
   const swipeId = Number(btn.dataset.swipeid);
@@ -2367,8 +2417,30 @@ async function onFavoritesModalClick(event) {
   const message = ctx?.chat?.[mesId];
   if (!message || !Number.isInteger(mesId)) return;
 
+  if (action === 'start-edit-floor-note') {
+    favoritesModalState.editingNoteKey = '';
+    favoritesModalState.editingFloorNoteMesId = favoritesModalState.editingFloorNoteMesId === mesId ? -1 : mesId;
+    renderFavoritesOverviewModal({ rebuildShell: false });
+    if (favoritesModalState.editingFloorNoteMesId === mesId) {
+      const input = document.querySelector(`#${FAVORITES_MODAL_ID} .yte-modal-floor-note-input[data-fav-floor-note-mesid="${mesId}"]`);
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    }
+    return;
+  }
+  if (action === 'save-floor-note') {
+    const input = document.querySelector(`#${FAVORITES_MODAL_ID} .yte-modal-floor-note-input[data-fav-floor-note-mesid="${mesId}"]`);
+    setFloorNote(message, input ? input.value : '');
+    persistChatQuietly();
+    favoritesModalState.editingFloorNoteMesId = -1;
+    renderFavoritesOverviewModal({ rebuildShell: false });
+    return;
+  }
   if (action === 'start-edit-note') {
     const key = `${mesId}:${swipeId}`;
+    favoritesModalState.editingFloorNoteMesId = -1;
     favoritesModalState.editingNoteKey = key;
     renderFavoritesOverviewModal({ rebuildShell: false });
     const input = document.querySelector(`#${FAVORITES_MODAL_ID} .yte-modal-note-input[data-fav-note-key="${key}"]`);

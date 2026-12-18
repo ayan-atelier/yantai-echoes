@@ -301,7 +301,8 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
 }
 
 #chat .yte-dock .yte-note-input,
-#yte-overview-modal .yte-modal-note-input,
+:is(#yte-overview-modal, #yte-favorites-modal) .yte-modal-note-input,
+#yte-favorites-modal .yte-modal-floor-note-input,
 :is(#yte-overview-modal, #yte-favorites-modal) .yte-search-input {
   flex: 1 1 auto;
   min-width: 0;
@@ -695,6 +696,47 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
   min-height: 25px !important;
   padding: 0 8px !important;
   font-size: 11.5px !important;
+}
+
+#yte-favorites-modal .yte-fav-group-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+#yte-favorites-modal .yte-fav-floor-note-btn {
+  width: 26px !important;
+  height: 25px !important;
+  min-height: 25px !important;
+  padding: 0 !important;
+  justify-content: center;
+  color: var(--yte-muted);
+}
+
+#yte-favorites-modal .yte-fav-floor-note-btn.is-active {
+  color: var(--yte-accent);
+  border-color: color-mix(in srgb, var(--yte-accent) 48%, var(--yte-border));
+}
+
+#yte-favorites-modal .yte-fav-floor-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--yte-accent);
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#yte-favorites-modal .yte-fav-floor-note-editor {
+  margin-top: 0;
+  border-radius: 0;
+  border-inline: none;
+  border-top: none;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--yte-border);
+  background: color-mix(in srgb, var(--yte-bg) 72%, transparent);
 }
 
 #yte-favorites-modal .yte-fav-group-chips {

@@ -156,6 +156,9 @@ export default {
   'favorites.groupCount': '已收 {count} 条',
   'favorites.groupTotal': '/ 共 {total} 条',
   'favorites.groupAllBtn': '本楼 ({total})',
+  'favorites.floorNoteBtnTitle': '给 #{mesId} 楼加楼层备注（折叠也能一眼认出剧情）',
+  'favorites.floorNoteEditTitle': '修改 #{mesId} 楼备注',
+  'favorites.floorNotePlaceholder': '给 #{mesId} 楼起个备注名（如：订婚宴修罗场 / 告白夜）…',
   'favorites.chipOpenTitle': '展开第 #{mesId} 楼并定位到第 #{num} 条',
 
   // Toasts

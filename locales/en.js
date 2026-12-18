@@ -156,6 +156,9 @@ export default {
   'favorites.groupCount': '{count} saved',
   'favorites.groupTotal': '/ {total} total',
   'favorites.groupAllBtn': 'All ({total})',
+  'favorites.floorNoteBtnTitle': 'Add a floor title for Msg #{mesId} (visible even when collapsed)',
+  'favorites.floorNoteEditTitle': 'Edit floor title for Msg #{mesId}',
+  'favorites.floorNotePlaceholder': 'Name Msg #{mesId} (e.g. Banquet Showdown / Confession)…',
   'favorites.chipOpenTitle': 'Expand message #{mesId} and jump to swipe #{num}',
 
   // Toasts
