@@ -22,15 +22,15 @@ import {
   sortFavoriteItems,
   summarizeChatHiddenSwipes,
   summarizeMessageEchoes,
-} from './core.js?v=1.3.1';
+} from './core.js?v=1.3.2';
 import {
   getActiveLang,
   syncActiveLang,
   t,
-} from './i18n.js?v=1.3.1';
+} from './i18n.js?v=1.3.2';
 
 const EXTENSION_KEY = 'yantai_echoes';
-const ECHOES_VERSION = '1.3.1';
+const ECHOES_VERSION = '1.3.2';
 const CONTROL_KEY = Symbol.for('yantai.control.registry.v1');
 const MODAL_ID = 'yte-overview-modal';
 const FAVORITES_MODAL_ID = 'yte-favorites-modal';

@@ -468,6 +468,8 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
   overscroll-behavior: contain;
   padding: 10px 14px 14px;
   display: flex;
@@ -476,6 +478,7 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
 }
 
 :is(#yte-overview-modal, #yte-favorites-modal) .yte-card {
+  flex-shrink: 0;
   border: 1px solid var(--yte-border);
   border-radius: 10px;
   padding: 10px 12px;
@@ -630,6 +633,7 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
 }
 
 #yte-favorites-modal .yte-fav-group {
+  flex-shrink: 0;
   border: 1px solid var(--yte-border);
   border-radius: 11px;
   background: color-mix(in srgb, var(--yte-panel) 54%, transparent);
@@ -786,6 +790,7 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
 }
 
 #yte-favorites-modal .yte-fav-group-body {
+  flex: none;
   padding: 8px 10px 10px;
   display: flex;
   flex-direction: column;

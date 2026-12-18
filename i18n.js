@@ -1,6 +1,6 @@
 // Lightweight zero-dependency i18n engine for Echoes (yantai-echoes)
-import zhDict from './locales/zh.js?v=1.3.1';
-import enDict from './locales/en.js?v=1.3.1';
+import zhDict from './locales/zh.js?v=1.3.2';
+import enDict from './locales/en.js?v=1.3.2';
 
 export const SUPPORTED_LANGS = Object.freeze(['zh', 'en']);
 export const DICTS = Object.freeze({
