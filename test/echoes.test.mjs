@@ -9,6 +9,7 @@ import {
   estimateSwipeBytes,
   extractCleanPreview,
   findAdjacentVisibleSwipeId,
+  findCoreChatCutIndex,
   findDirectionalVisibleSwipeId,
   formatByteSize,
   getFloorNote,
@@ -16,6 +17,7 @@ import {
   getSwipeMeta,
   groupFavoritesByFloor,
   hashSwipeText,
+  hasTrailingToolInvocationsBefore,
   isEchoesEligibleMessage,
   isSameActiveChatMessage,
   mergeRescuedSwipesOnRegenerate,
@@ -625,7 +627,7 @@ test('v1.3.0 i18n locale dictionaries have 100% key parity, matching placeholder
   assert.equal(extractCleanPreview('She smiled warmly.').previewKind, 'text');
 });
 
-test('countCoreChatMessagesBefore mirrors SillyTavern coreChat filtering without mutating live chat', () => {
+test('countCoreChatMessagesBefore and findCoreChatCutIndex align on non-tool entries across ST 1.20.0+ multi-entry tool expansion', () => {
   const chat = [
     { name: 'Alice', is_user: false, is_system: false, mes: 'Greeting' },
     { name: 'System', is_user: false, is_system: true, mes: 'Hidden note' },
@@ -634,23 +636,68 @@ test('countCoreChatMessagesBefore mirrors SillyTavern coreChat filtering without
       name: 'System',
       is_user: false,
       is_system: true,
-      mes: 'Tool call',
-      extra: { tool_invocations: [{ name: 'lookup' }] },
+      mes: 'Tool call batch',
+      extra: { tool_invocations: [{ name: 'lookup' }, { name: 'weather' }, { name: 'calendar' }] },
     },
+    { name: 'Alice', is_user: false, is_system: false, mes: 'Reply 1' },
+    { name: 'Player', is_user: true, is_system: false, mes: 'Turn 2' },
     { name: 'Alice', is_user: false, is_system: false, mes: 'Target historical reply' },
     { name: 'Player', is_user: true, is_system: false, mes: 'Later user turn' },
   ];
 
-  // Without tool calling: only indices 0 and 2 enter coreChat before index 4
-  assert.equal(countCoreChatMessagesBefore(chat, 4, { canUseTools: false }), 2);
-  // With tool calling: indices 0, 2, and 3 (tool_invocations) enter coreChat before index 4
-  assert.equal(countCoreChatMessagesBefore(chat, 4, { canUseTools: true }), 3);
-  // Bounds clamping
+  // Only regular non-system, non-tool messages before index 6: indices 0, 2, 4, 5 -> 4
+  const keepCount = countCoreChatMessagesBefore(chat, 6);
+  assert.equal(keepCount, 4);
+  assert.equal(hasTrailingToolInvocationsBefore(chat, 6), false);
+
+  // Bounds clamping & live chat immutability
   assert.equal(countCoreChatMessagesBefore(chat, 0), 0);
   assert.equal(countCoreChatMessagesBefore(chat, -3), 0);
-  assert.equal(countCoreChatMessagesBefore(chat, 99, { canUseTools: false }), 4);
-  // Live chat must remain completely untouched
-  assert.equal(chat.length, 6);
+  assert.equal(countCoreChatMessagesBefore(chat, 99), 6);
+  assert.equal(chat.length, 8);
+
+  // Simulate ST 1.20.0+: chat[3] expands into 3 separate coreChat entries carrying extra.tool_invocations
+  const expandedCoreChat = [
+    { mes: 'Greeting' },
+    { mes: 'Turn 1' },
+    { mes: 'tool #1', extra: { tool_invocations: [{ name: 'lookup' }] } },
+    { mes: 'tool #2', extra: { tool_invocations: [{ name: 'weather' }] } },
+    { mes: 'tool #3', extra: { tool_invocations: [{ name: 'calendar' }] } },
+    { mes: 'Reply 1' },
+    { mes: 'Turn 2' },
+    { mes: 'Target historical reply' },
+    { mes: 'Later user turn' },
+  ];
+  const cutIndex = findCoreChatCutIndex(expandedCoreChat, keepCount, {
+    keepTrailingTools: hasTrailingToolInvocationsBefore(chat, 6),
+  });
+  assert.equal(cutIndex, 7);
+  assert.deepEqual(
+    expandedCoreChat.slice(0, cutIndex).map(m => m.mes),
+    ['Greeting', 'Turn 1', 'tool #1', 'tool #2', 'tool #3', 'Reply 1', 'Turn 2'],
+  );
+
+  // Case where expanded tool entries appear RIGHT BEFORE the target floor (index 4: Reply 1)
+  const keepBeforeReply1 = countCoreChatMessagesBefore(chat, 4);
+  const trailingBeforeReply1 = hasTrailingToolInvocationsBefore(chat, 4);
+  assert.equal(keepBeforeReply1, 2);
+  assert.equal(trailingBeforeReply1, true);
+  const cutAtReply1 = findCoreChatCutIndex(expandedCoreChat, keepBeforeReply1, {
+    keepTrailingTools: trailingBeforeReply1,
+  });
+  assert.equal(cutAtReply1, 5);
+  assert.deepEqual(
+    expandedCoreChat.slice(0, cutAtReply1).map(m => m.mes),
+    ['Greeting', 'Turn 1', 'tool #1', 'tool #2', 'tool #3'],
+  );
+
+  // Hidden target followed by orphan tool entry should NOT keep the orphan tool entry
+  const orphanCoreChat = [
+    { mes: 'Greeting' },
+    { mes: 'Turn 1' },
+    { mes: 'orphan tool after hidden target', extra: { tool_invocations: [{ name: 'late' }] } },
+  ];
+  assert.equal(findCoreChatCutIndex(orphanCoreChat, 2, { keepTrailingTools: false }), 2);
 });
 
 test('isSameActiveChatMessage guards against chat switches, character switches, and replaced chat arrays', () => {

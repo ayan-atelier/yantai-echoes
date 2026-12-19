@@ -1002,27 +1002,81 @@ export function purgeChatHiddenSwipes(chat) {
 }
 
 /**
- * Count how many messages strictly before `targetMesId` in `chat` enter SillyTavern's
- * prompt `coreChat` array (`!x.is_system || (canUseTools && Array.isArray(x.extra?.tool_invocations))`).
- * Pure read-only helper used by our `generate_interceptor` so live `chat` is never mutated.
+ * Count how many regular (non-system, non-tool-invocation) messages appear strictly before
+ * `targetMesId` in `chat`.
+ *
+ * Since SillyTavern 1.20.0+, a single tool-call message in `chat` can expand into multiple
+ * prompt entries in `coreChat` (each carrying `extra.tool_invocations`). Counting only
+ * non-tool entries both here and in `findCoreChatCutIndex()` guarantees the interceptor
+ * never cuts off regular messages before `targetMesId` when tool calls are present.
  *
  * @param {Array<object>} chat
  * @param {number} targetMesId
- * @param {{ canUseTools?: boolean }} [options]
  * @returns {number}
  */
-export function countCoreChatMessagesBefore(chat, targetMesId, { canUseTools = false } = {}) {
+export function countCoreChatMessagesBefore(chat, targetMesId) {
   if (!Array.isArray(chat)) return 0;
   const limit = Math.max(0, Math.min(chat.length, Math.trunc(Number(targetMesId) || 0)));
   let count = 0;
   for (let i = 0; i < limit; i++) {
     const msg = chat[i];
     if (!msg || typeof msg !== 'object') continue;
-    if (!msg.is_system || (canUseTools && Array.isArray(msg.extra?.tool_invocations))) {
+    if (!msg.is_system && !msg.extra?.tool_invocations) {
       count += 1;
     }
   }
   return count;
+}
+
+/**
+ * Check whether any tool-invocation message appears strictly between the last regular
+ * message before `targetMesId` and `targetMesId` itself.
+ *
+ * @param {Array<object>} chat
+ * @param {number} targetMesId
+ * @returns {boolean}
+ */
+export function hasTrailingToolInvocationsBefore(chat, targetMesId) {
+  if (!Array.isArray(chat)) return false;
+  const limit = Math.max(0, Math.min(chat.length, Math.trunc(Number(targetMesId) || 0)));
+  for (let i = limit - 1; i >= 0; i--) {
+    const msg = chat[i];
+    if (!msg || typeof msg !== 'object') continue;
+    if (msg.extra?.tool_invocations) return true;
+    if (!msg.is_system) return false;
+  }
+  return false;
+}
+
+/**
+ * Find the exact splice index inside SillyTavern's `coreChat` array corresponding to
+ * `keepRegularCount` non-tool-invocation entries before the target message.
+ * Entries carrying `extra.tool_invocations` are skipped while counting so multi-entry
+ * tool-call expansion in SillyTavern 1.20.0+ never shifts the cut boundary.
+ *
+ * @param {Array<object>} coreChat
+ * @param {number} keepRegularCount
+ * @param {{ keepTrailingTools?: boolean }} [options]
+ * @returns {number}
+ */
+export function findCoreChatCutIndex(coreChat, keepRegularCount, { keepTrailingTools = false } = {}) {
+  if (!Array.isArray(coreChat)) return 0;
+  const target = Math.max(0, Math.trunc(Number(keepRegularCount) || 0));
+  if (target === 0 && !keepTrailingTools) return 0;
+
+  let seenRegular = 0;
+  for (let i = 0; i < coreChat.length; i++) {
+    const entry = coreChat[i];
+    if (entry?.extra?.tool_invocations) continue;
+    if (seenRegular >= target) {
+      return i;
+    }
+    seenRegular += 1;
+    if (seenRegular === target && !keepTrailingTools) {
+      return i + 1;
+    }
+  }
+  return coreChat.length;
 }
 
 /**

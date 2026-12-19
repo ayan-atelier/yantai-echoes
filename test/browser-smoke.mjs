@@ -289,9 +289,22 @@ function buildHarnessHtml({ hostLang = 'en' } = {}) {
         }
         try {
           const liveChatLenBefore = mockCtx.chat.length;
-          const coreChat = mockCtx.chat
-            .filter(x => !x.is_system)
-            .map((item, index) => ({ ...item, index }));
+          const coreChat = [];
+          for (const item of mockCtx.chat) {
+            if (Array.isArray(item.extra?.tool_invocations)) {
+              // Simulate ST 1.20.0+ expanding one chat message into multiple tool-call prompt entries
+              for (const inv of item.extra.tool_invocations) {
+                coreChat.push({
+                  ...item,
+                  mes: 'tool:' + inv.name,
+                  extra: { ...(item.extra || {}), tool_invocations: [inv] },
+                  index: coreChat.length,
+                });
+              }
+            } else if (!item.is_system) {
+              coreChat.push({ ...item, index: coreChat.length });
+            }
+          }
           let aborted = false;
           const abort = () => { aborted = true; };
           if (typeof window.yantaiEchoesGenerateInterceptor === 'function') {
@@ -303,6 +316,7 @@ function buildHarnessHtml({ hostLang = 'en' } = {}) {
             liveChatLenDuring: mockCtx.chat.length,
             liveChatLenBefore,
             trimmedCoreChatLen: coreChat.length,
+            trimmedCoreChatMes: coreChat.map(m => m.mes),
             trimmedCoreChatNames: coreChat.map(m => m.name),
             aborted,
             activeCharIdDuring: mockCtx.characterId,
@@ -747,6 +761,48 @@ async function runHistoricalRerollSafetyScenario(cdp, baseUrl) {
   assert.equal(groupRes.genEntry.trimmedCoreChatLen, 2, 'group historical reroll: coreChat trimmed before mes #2');
   assert.equal(groupRes.saveDelta, 1, 'group historical reroll: saved once');
   assert.equal(groupRes.mes2SwipesLen, 6, 'group historical reroll: appended swipe to mes #2');
+
+  // 2b. ST 1.20.0+ multi-entry tool-call expansion before target must NOT cut off regular messages before target
+  const toolRes = await cdp.evalJson(`(async () => {
+    const ctx = window.SillyTavern.getContext();
+    ctx.groupId = null;
+    ctx.characterId = 0;
+    // Insert a single multi-tool-invocation system message between Greeting (#0) and User turn 1 (#1 -> #2)
+    ctx.chat.splice(1, 0, {
+      name: 'System',
+      is_user: false,
+      is_system: true,
+      mes: '',
+      extra: { tool_invocations: [{ name: 'search' }, { name: 'weather' }, { name: 'notes' }] },
+    });
+    // Shift DOM mesid attributes so mes #3 is now the target historical AI reply
+    document.querySelectorAll('#chat .mes').forEach(el => {
+      const id = Number(el.getAttribute('mesid'));
+      if (id >= 1) el.setAttribute('mesid', String(id + 1));
+    });
+    document.querySelector('#chat .mes[mesid="3"] .swipe_left').click();
+    await new Promise(r => setTimeout(r, 80));
+    document.querySelector('#chat .mes[mesid="3"] [data-action="reroll-floor"]').click();
+    await new Promise(r => setTimeout(r, 180));
+    // Restore chat & DOM mesid attributes for subsequent chat-switch test
+    ctx.chat.splice(1, 1);
+    document.querySelectorAll('#chat .mes').forEach(el => {
+      const id = Number(el.getAttribute('mesid'));
+      if (id >= 2) el.setAttribute('mesid', String(id - 1));
+    });
+    document.querySelector('#chat .mes[mesid="2"] .swipe_left').click();
+    await new Promise(r => setTimeout(r, 60));
+    return {
+      genEntry: window.__yteGenLog.at(-1),
+      errors: window.__yteErrors,
+    };
+  })()`);
+  assert.deepEqual(toolRes.errors, [], 'multi-entry tool expansion: zero errors');
+  assert.deepEqual(
+    toolRes.genEntry.trimmedCoreChatMes,
+    ['Greeting message (floor 0)', 'tool:search', 'tool:weather', 'tool:notes', 'User turn 1'],
+    'multi-entry tool expansion: preserves Greeting, all 3 expanded tool entries, AND User turn 1 before target',
+  );
 
   // 3. Mid-flight chat switch discards the result without mutating either chat or calling saveChat
   const switchRes = await cdp.evalJson(`(async () => {

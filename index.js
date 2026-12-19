@@ -6,6 +6,7 @@ import {
   estimateSwipeBytes,
   extractCleanPreview,
   findAdjacentVisibleSwipeId,
+  findCoreChatCutIndex,
   findDirectionalVisibleSwipeId,
   formatByteSize,
   getFloorNote,
@@ -13,6 +14,7 @@ import {
   getMessageSwipes,
   getSwipeMeta,
   groupFavoritesByFloor,
+  hasTrailingToolInvocationsBefore,
   isEchoesEligibleMessage,
   isSameActiveChatMessage,
   mergeRescuedSwipesOnRegenerate,
@@ -25,15 +27,15 @@ import {
   sortFavoriteItems,
   summarizeChatHiddenSwipes,
   summarizeMessageEchoes,
-} from './core.js?v=1.3.3';
+} from './core.js?v=1.3.4';
 import {
   getActiveLang,
   syncActiveLang,
   t,
-} from './i18n.js?v=1.3.3';
+} from './i18n.js?v=1.3.4';
 
 const EXTENSION_KEY = 'yantai_echoes';
-const ECHOES_VERSION = '1.3.3';
+const ECHOES_VERSION = '1.3.4';
 const CONTROL_KEY = Symbol.for('yantai.control.registry.v1');
 const MODAL_ID = 'yte-overview-modal';
 const FAVORITES_MODAL_ID = 'yte-favorites-modal';
@@ -99,8 +101,13 @@ async function yantaiEchoesGenerateInterceptor(coreChat, _contextSize, abort, ty
     return;
   }
   scope.consumed = true;
-  if (Array.isArray(coreChat) && scope.keepCount < coreChat.length) {
-    coreChat.splice(scope.keepCount);
+  if (Array.isArray(coreChat)) {
+    const cutIndex = findCoreChatCutIndex(coreChat, scope.keepCount, {
+      keepTrailingTools: scope.keepTrailingTools,
+    });
+    if (cutIndex < coreChat.length) {
+      coreChat.splice(cutIndex);
+    }
   }
 }
 globalThis.yantaiEchoesGenerateInterceptor = yantaiEchoesGenerateInterceptor;
@@ -929,11 +936,12 @@ async function rollHistoricalMessage(mesId) {
     mesId,
     messageRef: message,
   };
-  const canUseTools = Boolean(ctx.isToolCallingSupported?.());
-  const keepCount = countCoreChatMessagesBefore(chat, mesId, { canUseTools });
+  const keepCount = countCoreChatMessagesBefore(chat, mesId);
+  const keepTrailingTools = hasTrailingToolInvocationsBefore(chat, mesId);
   const scope = {
     snapshot: originSnapshot,
     keepCount,
+    keepTrailingTools,
     consumed: false,
   };
 
