@@ -1,6 +1,7 @@
 import {
   DEFAULT_SETTINGS,
   collectChatFavorites,
+  countCoreChatMessagesBefore,
   detectAutoRetryReason,
   estimateSwipeBytes,
   extractCleanPreview,
@@ -13,24 +14,26 @@ import {
   getSwipeMeta,
   groupFavoritesByFloor,
   isEchoesEligibleMessage,
+  isSameActiveChatMessage,
   mergeRescuedSwipesOnRegenerate,
   normalizeSettings,
   permanentlyDeleteSwipes,
   purgeChatHiddenSwipes,
+  resolveGroupMemberChIdForMessage,
   setFloorNote,
   setSwipeMeta,
   sortFavoriteItems,
   summarizeChatHiddenSwipes,
   summarizeMessageEchoes,
-} from './core.js?v=1.3.2';
+} from './core.js?v=1.3.3';
 import {
   getActiveLang,
   syncActiveLang,
   t,
-} from './i18n.js?v=1.3.2';
+} from './i18n.js?v=1.3.3';
 
 const EXTENSION_KEY = 'yantai_echoes';
-const ECHOES_VERSION = '1.3.2';
+const ECHOES_VERSION = '1.3.3';
 const CONTROL_KEY = Symbol.for('yantai.control.registry.v1');
 const MODAL_ID = 'yte-overview-modal';
 const FAVORITES_MODAL_ID = 'yte-favorites-modal';
@@ -78,6 +81,29 @@ let lastObservedLatestSwipe = { mesId: -1, swipeId: -1 };
 let isAutoSkippingHiddenSwipe = false;
 let isInternalRenderEmit = false;
 let rollingMesId = -1;
+let pendingHistoricalPromptScope = null;
+
+/**
+ * Official SillyTavern `generate_interceptor` declared in manifest.json.
+ * Trims ONLY `Generate()`'s private `coreChat` copy when Echoes is rerolling
+ * an earlier message, leaving the live `chat` array 100% untouched.
+ */
+async function yantaiEchoesGenerateInterceptor(coreChat, _contextSize, abort, type) {
+  const scope = pendingHistoricalPromptScope;
+  if (!scope || scope.consumed) return;
+  if (type !== 'quiet') return;
+  const liveCtx = getCtx();
+  if (!isSameActiveChatMessage(liveCtx, scope.snapshot)) {
+    scope.consumed = true;
+    if (typeof abort === 'function') abort(true);
+    return;
+  }
+  scope.consumed = true;
+  if (Array.isArray(coreChat) && scope.keepCount < coreChat.length) {
+    coreChat.splice(scope.keepCount);
+  }
+}
+globalThis.yantaiEchoesGenerateInterceptor = yantaiEchoesGenerateInterceptor;
 
 /**
  * Runtime state for optional "空回 / 截断自动重 Roll" with strict safety guards:
@@ -874,15 +900,42 @@ async function rollHistoricalMessage(mesId) {
     return;
   }
 
-  if (rollingMesId !== -1) {
+  if (rollingMesId !== -1 || autoRetryState.isGenerating || ctx.streamingProcessor) {
     notify(t('roll.busy'), 'warning');
     return;
   }
 
   if (!isEchoesEligibleMessage(mesId, message)) return;
 
+  // In group chats, resolve the exact member who authored this message before generating
+  const groupTarget = resolveGroupMemberChIdForMessage(message, {
+    groupId: ctx.groupId ?? null,
+    groups: ctx.groups,
+    characters: ctx.characters,
+  });
+  if (groupTarget.inGroup && groupTarget.chId === -1) {
+    notify(t('roll.groupMemberMissing', { name: groupTarget.memberName || '?' }), 'warning');
+    return;
+  }
+
   // Restore any previews on earlier floors so prompt context up to mesId - 1 is canonical
   restoreAllPreviews(mesId);
+
+  const originSnapshot = {
+    chatId: String(ctx.getCurrentChatId?.() ?? ctx.chatId ?? ''),
+    groupId: ctx.groupId ?? null,
+    characterId: ctx.characterId ?? null,
+    chatRef: chat,
+    mesId,
+    messageRef: message,
+  };
+  const canUseTools = Boolean(ctx.isToolCallingSupported?.());
+  const keepCount = countCoreChatMessagesBefore(chat, mesId, { canUseTools });
+  const scope = {
+    snapshot: originSnapshot,
+    keepCount,
+    consumed: false,
+  };
 
   rollingMesId = mesId;
   const state = ensureFloorState(mesId, message);
@@ -896,97 +949,79 @@ async function rollHistoricalMessage(mesId) {
   }
 
   const genStartedIso = new Date().toISOString();
+  let stoppedByUser = false;
+  const onGenStopped = () => {
+    stoppedByUser = true;
+  };
+  const eventSource = ctx.eventSource;
+  const eventTypes = ctx.eventTypes || ctx.event_types;
+  eventSource?.on?.(eventTypes?.GENERATION_STOPPED, onGenStopped);
+
   try {
-    const eventSource = ctx.eventSource;
-    const eventTypes = ctx.eventTypes || ctx.event_types;
-    let capturedData = null;
-    const onAfterData = (data) => {
-      capturedData = data;
+    if (groupTarget.inGroup && groupTarget.chId !== -1) {
+      await ctx.unshallowCharacter?.(groupTarget.chId);
+      if (!isSameActiveChatMessage(getCtx(), originSnapshot)) {
+        notify(t('roll.chatChangedDiscard'), 'info');
+        return;
+      }
+    }
+
+    const generateOptions = {
+      quiet_prompt: '',
+      quietToLoud: true,
+      force_name2: true,
     };
+    if (groupTarget.inGroup && groupTarget.chId !== -1) {
+      generateOptions.force_chid = groupTarget.chId;
+    }
 
-    const tailMessages = chat.splice(mesId + 1);
-    const origSaveChat = ctx.saveChat;
-    if (typeof origSaveChat === 'function') {
-      ctx.saveChat = async () => {};
-    }
-    if (isHiddenFloor) {
-      message.is_system = false;
-    }
-    eventSource?.on?.(eventTypes.GENERATE_AFTER_DATA, onAfterData);
+    // Leave live `chat` untouched: `yantaiEchoesGenerateInterceptor` slices only Generate()'s private `coreChat` copy.
+    pendingHistoricalPromptScope = scope;
+    let rawResult;
     try {
-      await ctx.generate('swipe', {}, true);
+      rawResult = await ctx.generate('quiet', generateOptions);
     } finally {
-      eventSource?.removeListener?.(eventTypes.GENERATE_AFTER_DATA, onAfterData);
-      if (isHiddenFloor) {
-        message.is_system = true;
-      }
-      chat.push(...tailMessages);
-      if (typeof origSaveChat === 'function') {
-        ctx.saveChat = origSaveChat;
+      if (pendingHistoricalPromptScope === scope) {
+        pendingHistoricalPromptScope = null;
       }
     }
 
-    if (!capturedData) {
-      throw new Error(t('roll.noPromptError'));
+    if (stoppedByUser) {
+      notify(t('roll.stopped'), 'info');
+      return;
     }
 
-    const responseOrStream = await ctx.sendGenerationRequest('swipe', capturedData);
-    let finalText = '';
+    // Ensure the exact same chat and message are still open before mutating or saving anything
+    const liveCtx = getCtx();
+    if (!isSameActiveChatMessage(liveCtx, originSnapshot)) {
+      notify(t('roll.chatChangedDiscard'), 'info');
+      return;
+    }
+
+    if (!scope.consumed && mesId < liveCtx.chat.length - 1) {
+      notify(t('roll.reloadRequired'), 'warning');
+      return;
+    }
+
+    let finalText = typeof rawResult === 'string'
+      ? rawResult
+      : (rawResult instanceof String ? String(rawResult) : '');
     let finalReasoning = '';
 
-    if (typeof responseOrStream === 'function') {
-      for await (const chunk of responseOrStream()) {
-        if (typeof chunk?.text === 'string') {
-          finalText = chunk.text;
-          finalReasoning = chunk?.state?.reasoning || finalReasoning;
-          const textEl = mesEl?.querySelector('.mes_text');
-          if (textEl) {
-            if (state.originalHtml === null) {
-              state.originalHtml = textEl.innerHTML;
-              state.originalReasoningHtml = mesEl?.querySelector('.mes_reasoning')?.innerHTML ?? null;
-              state.originalReasoningHasContent = mesEl?.querySelector('details.mes_reasoning_details')?.getAttribute('data-has-content') ?? null;
-              state.originalReasoningOpen = Boolean(mesEl?.querySelector('details.mes_reasoning_details')?.open);
-            }
-            mesEl?.setAttribute('data-yte-previewing', 'true');
-            textEl.innerHTML = formatSwipeTextToHtml(mesId, message, finalText, false);
-          }
-        }
-      }
-    } else if (responseOrStream && typeof responseOrStream === 'object') {
-      const scriptMod = await import('../../../../script.js').catch(() => null);
-      const reasoningMod = await import('../../../reasoning.js').catch(() => null);
-      if (typeof scriptMod?.extractMessageFromData === 'function') {
-        finalText = scriptMod.extractMessageFromData(responseOrStream);
-      } else if (typeof ctx.extractMessageFromData === 'function') {
-        finalText = ctx.extractMessageFromData(responseOrStream);
-      } else {
-        finalText = responseOrStream?.choices?.[0]?.message?.content
-          || responseOrStream?.choices?.[0]?.text
-          || responseOrStream?.results?.[0]?.text
-          || '';
-      }
-      if (typeof reasoningMod?.extractReasoningFromData === 'function') {
-        finalReasoning = reasoningMod.extractReasoningFromData(responseOrStream) || '';
-      }
-    }
-
-    const scriptMod = await import('../../../../script.js').catch(() => null);
-    if (typeof scriptMod?.cleanUpMessage === 'function') {
-      finalText = scriptMod.cleanUpMessage({
-        getMessage: finalText,
-        isImpersonate: false,
-        isContinue: false,
-        displayIncompleteSentences: false,
-      });
-    }
-
     const reasoningMod = await import('../../../reasoning.js').catch(() => null);
-    if (!finalReasoning && typeof reasoningMod?.parseReasoningFromString === 'function') {
+    if (typeof reasoningMod?.parseReasoningFromString === 'function') {
       const parsed = reasoningMod.parseReasoningFromString(finalText);
       if (parsed && parsed.reasoning) {
         finalReasoning = parsed.reasoning;
         finalText = parsed.content;
       }
+    }
+
+    // Re-check immediately after dynamic import so zero async gap exists before mutating/saving
+    const commitCtx = getCtx();
+    if (!isSameActiveChatMessage(commitCtx, originSnapshot)) {
+      notify(t('roll.chatChangedDiscard'), 'info');
+      return;
     }
 
     finalText = String(finalText ?? '').trim();
@@ -1011,13 +1046,17 @@ async function rollHistoricalMessage(mesId) {
       gen_started: genStartedIso,
       gen_finished: genFinishedIso,
       extra: {
-        api: ctx.mainApi || '',
+        api: commitCtx.mainApi || '',
         reasoning: finalReasoning || '',
       },
     });
 
     const newSwipeId = message.swipes.length - 1;
     await persistChatNow();
+
+    if (!isSameActiveChatMessage(getCtx(), originSnapshot)) {
+      return;
+    }
 
     if (isLatestFloor && isHiddenFloor) {
       await setCanonicalSwipeOnMessage(mesId, newSwipeId, { keepExpanded: true });
@@ -1027,14 +1066,29 @@ async function rollHistoricalMessage(mesId) {
       notify(t('roll.previewSuccess', { mesId, num: newSwipeId + 1 }), 'success');
     }
   } catch (err) {
+    if (stoppedByUser || err?.name === 'AbortError') {
+      notify(t('roll.stopped'), 'info');
+      return;
+    }
     console.error('[Echoes] Historical floor reroll failed:', err);
     notify(t('roll.failed', { error: err?.message || String(err) }), 'error');
   } finally {
+    eventSource?.removeListener?.(eventTypes?.GENERATION_STOPPED, onGenStopped);
+    if (pendingHistoricalPromptScope === scope) {
+      pendingHistoricalPromptScope = null;
+    }
     rollingMesId = -1;
-    mesEl?.removeAttribute('data-yte-rolling');
-    decorateMessageElement(mesId);
-    if (modalState.open && modalState.mesId === mesId) {
-      renderOverviewModal();
+    const liveCtx = getCtx();
+    if (!autoRetryState.isGenerating) {
+      liveCtx?.swipe?.show?.();
+    }
+    if (isSameActiveChatMessage(liveCtx, originSnapshot)) {
+      const liveMesEl = document.querySelector(`#chat .mes[mesid="${mesId}"]`);
+      liveMesEl?.removeAttribute('data-yte-rolling');
+      decorateMessageElement(mesId);
+      if (modalState.open && modalState.mesId === mesId) {
+        renderOverviewModal();
+      }
     }
   }
 }
@@ -3333,6 +3387,7 @@ function bindEvents() {
     eventSource.on(eventTypes.CHAT_CHANGED, () => {
       previewMap.clear();
       pendingRegenerateRescue = null;
+      pendingHistoricalPromptScope = null;
       lastObservedLatestSwipe = { mesId: -1, swipeId: -1 };
       autoRetryState.isGenerating = false;
       autoRetryState.userStopped = false;
@@ -3348,9 +3403,11 @@ function bindEvents() {
   if (eventTypes.GENERATION_STARTED) {
     eventSource.on(eventTypes.GENERATION_STARTED, (type, _options, dryRun) => {
       if (dryRun) return;
+      const genType = String(type || 'normal');
+      if (genType === 'quiet') return;
       autoRetryState.isGenerating = true;
       autoRetryState.userStopped = false;
-      autoRetryState.activeGenType = String(type || 'normal');
+      autoRetryState.activeGenType = genType;
       if (retryEvalTimer) { clearTimeout(retryEvalTimer); retryEvalTimer = 0; }
       cancelPendingAutoRetry({ clearBanner: true });
     });
@@ -3368,8 +3425,10 @@ function bindEvents() {
   if (eventTypes.GENERATION_AFTER_COMMANDS) {
     eventSource.on(eventTypes.GENERATION_AFTER_COMMANDS, (type, _params, dryRun) => {
       if (dryRun) return;
-      autoRetryState.activeGenType = String(type || 'normal');
-      if (type !== 'swipe') {
+      const genType = String(type || 'normal');
+      if (genType === 'quiet') return;
+      autoRetryState.activeGenType = genType;
+      if (genType !== 'swipe') {
         autoRetryState.userStopped = false;
       }
       restoreAllPreviews();

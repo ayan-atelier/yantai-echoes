@@ -74,9 +74,12 @@ export default {
   'retry.reason.abruptEnding': '末尾停在半截句（疑似截断）',
 
   // Historical reroll & branching
-  'roll.busy': '正在生成另一条可能，请稍候…',
-  'roll.noPromptError': '未能组装该楼层的上下文提示词',
+  'roll.busy': '正在生成回复中，请等本轮完成后再试…',
   'roll.emptyResponseError': '未收到有效生成内容',
+  'roll.chatChangedDiscard': '已切换对话，本次旧楼层重 roll 结果已放弃保存',
+  'roll.groupMemberMissing': '未能在角色库中找到该楼层的群聊发言角色「{name}」，请先将其重新加入群聊',
+  'roll.reloadRequired': '请先刷新页面以启用新版安全重 roll 拦截器，再试一次',
+  'roll.stopped': '已停止本次重 roll',
   'roll.hiddenSuccess': '已在第 #{mesId} 楼（已隐藏）重 roll 出第 #{num} 条（仍保持隐藏状态）',
   'roll.previewSuccess': '已在第 #{mesId} 楼重 roll 出第 #{num} 条（仅预览，原路线与后续楼层均未改动）',
   'roll.failed': '重 roll 失败：{error}',

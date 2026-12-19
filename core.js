@@ -1000,3 +1000,142 @@ export function purgeChatHiddenSwipes(chat) {
     affectedMesIds,
   };
 }
+
+/**
+ * Count how many messages strictly before `targetMesId` in `chat` enter SillyTavern's
+ * prompt `coreChat` array (`!x.is_system || (canUseTools && Array.isArray(x.extra?.tool_invocations))`).
+ * Pure read-only helper used by our `generate_interceptor` so live `chat` is never mutated.
+ *
+ * @param {Array<object>} chat
+ * @param {number} targetMesId
+ * @param {{ canUseTools?: boolean }} [options]
+ * @returns {number}
+ */
+export function countCoreChatMessagesBefore(chat, targetMesId, { canUseTools = false } = {}) {
+  if (!Array.isArray(chat)) return 0;
+  const limit = Math.max(0, Math.min(chat.length, Math.trunc(Number(targetMesId) || 0)));
+  let count = 0;
+  for (let i = 0; i < limit; i++) {
+    const msg = chat[i];
+    if (!msg || typeof msg !== 'object') continue;
+    if (!msg.is_system || (canUseTools && Array.isArray(msg.extra?.tool_invocations))) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
+ * Verify that the live SillyTavern context is still pointing at the exact same open chat
+ * and message object captured before an async generation started.
+ *
+ * @param {object} liveCtx
+ * @param {{ chatId: string, groupId: string | null, characterId: number | string | null, chatRef: Array<object>, mesId: number, messageRef: object }} snapshot
+ * @returns {boolean}
+ */
+export function isSameActiveChatMessage(liveCtx, snapshot) {
+  if (!liveCtx || !snapshot || !Array.isArray(liveCtx.chat)) return false;
+  const liveChatId = String(liveCtx.getCurrentChatId?.() ?? liveCtx.chatId ?? '');
+  const liveGroupId = liveCtx.groupId ?? null;
+  const liveCharId = liveCtx.characterId ?? null;
+  if (liveChatId !== snapshot.chatId) return false;
+  if (String(liveGroupId ?? '') !== String(snapshot.groupId ?? '')) return false;
+  if (!snapshot.groupId && String(liveCharId ?? '') !== String(snapshot.characterId ?? '')) return false;
+  if (liveCtx.chat !== snapshot.chatRef) return false;
+  if (liveCtx.chat[snapshot.mesId] !== snapshot.messageRef) return false;
+  return true;
+}
+
+/**
+ * Resolve the character index (`chid`) of the group chat member who authored `message`.
+ * Matches SillyTavern's group-chats.js lookup priority:
+ * 1. Exact `message.original_avatar` match in `characters`
+ * 2. Avatar filename extracted from `message.force_avatar` (including `/thumbnail?...&file=...`)
+ * 3. Legacy `message.name` match preferring current members of the active group
+ *
+ * @param {object} message
+ * @param {{ groupId?: string | null, groups?: Array<object>, characters?: Array<object> }} [options]
+ * @returns {{ inGroup: boolean, chId: number, memberName: string }}
+ */
+export function resolveGroupMemberChIdForMessage(
+  message,
+  { groupId = null, groups = [], characters = [] } = {},
+) {
+  const fallbackName = String(message?.name || '').trim();
+  if (!groupId) {
+    return { inGroup: false, chId: -1, memberName: fallbackName };
+  }
+  if (!message || !Array.isArray(characters) || characters.length === 0) {
+    return { inGroup: true, chId: -1, memberName: fallbackName };
+  }
+
+  const group = Array.isArray(groups)
+    ? groups.find(g => g && String(g.id) === String(groupId))
+    : null;
+  const memberAvatars = Array.isArray(group?.members) ? group.members : [];
+  const memberSet = new Set(memberAvatars);
+
+  const origAvatar = String(message.original_avatar || '').trim();
+  if (origAvatar) {
+    const idx = characters.findIndex(c => c && c.avatar === origAvatar);
+    if (idx !== -1) {
+      return {
+        inGroup: true,
+        chId: idx,
+        memberName: String(characters[idx].name || fallbackName),
+      };
+    }
+  }
+
+  const forceAvatar = String(message.force_avatar || '').trim();
+  if (forceAvatar) {
+    let candidateAvatar = '';
+    try {
+      const parsed = new URL(forceAvatar, 'http://localhost');
+      candidateAvatar = parsed.searchParams.get('file') || parsed.pathname.split('/').pop() || '';
+    } catch (_) {
+      candidateAvatar = forceAvatar.split('/').pop() || '';
+    }
+    try {
+      candidateAvatar = decodeURIComponent(candidateAvatar);
+    } catch (_) {
+      // keep raw candidate
+    }
+    candidateAvatar = candidateAvatar.trim();
+    if (candidateAvatar) {
+      const idx = characters.findIndex(c => c && c.avatar === candidateAvatar);
+      if (idx !== -1) {
+        return {
+          inGroup: true,
+          chId: idx,
+          memberName: String(characters[idx].name || fallbackName),
+        };
+      }
+    }
+  }
+
+  if (fallbackName) {
+    if (memberSet.size > 0) {
+      const inGroupIdx = characters.findIndex(
+        c => c && c.name === fallbackName && memberSet.has(c.avatar),
+      );
+      if (inGroupIdx !== -1) {
+        return {
+          inGroup: true,
+          chId: inGroupIdx,
+          memberName: String(characters[inGroupIdx].name || fallbackName),
+        };
+      }
+    }
+    const anyIdx = characters.findIndex(c => c && c.name === fallbackName);
+    if (anyIdx !== -1) {
+      return {
+        inGroup: true,
+        chId: anyIdx,
+        memberName: String(characters[anyIdx].name || fallbackName),
+      };
+    }
+  }
+
+  return { inGroup: true, chId: -1, memberName: fallbackName };
+}

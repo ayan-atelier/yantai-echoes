@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {
   DEFAULT_SETTINGS,
   collectChatFavorites,
+  countCoreChatMessagesBefore,
   detectAutoRetryReason,
   estimateSwipeBytes,
   extractCleanPreview,
@@ -15,10 +17,12 @@ import {
   groupFavoritesByFloor,
   hashSwipeText,
   isEchoesEligibleMessage,
+  isSameActiveChatMessage,
   mergeRescuedSwipesOnRegenerate,
   normalizeSettings,
   permanentlyDeleteSwipes,
   purgeChatHiddenSwipes,
+  resolveGroupMemberChIdForMessage,
   setFloorNote,
   setSwipeMeta,
   sortFavoriteItems,
@@ -620,5 +624,164 @@ test('v1.3.0 i18n locale dictionaries have 100% key parity, matching placeholder
   assert.equal(extractCleanPreview('<think>reasoning only</think><style>.a{}</style>').previewKind, 'markup_only');
   assert.equal(extractCleanPreview('She smiled warmly.').previewKind, 'text');
 });
+
+test('countCoreChatMessagesBefore mirrors SillyTavern coreChat filtering without mutating live chat', () => {
+  const chat = [
+    { name: 'Alice', is_user: false, is_system: false, mes: 'Greeting' },
+    { name: 'System', is_user: false, is_system: true, mes: 'Hidden note' },
+    { name: 'Player', is_user: true, is_system: false, mes: 'Turn 1' },
+    {
+      name: 'System',
+      is_user: false,
+      is_system: true,
+      mes: 'Tool call',
+      extra: { tool_invocations: [{ name: 'lookup' }] },
+    },
+    { name: 'Alice', is_user: false, is_system: false, mes: 'Target historical reply' },
+    { name: 'Player', is_user: true, is_system: false, mes: 'Later user turn' },
+  ];
+
+  // Without tool calling: only indices 0 and 2 enter coreChat before index 4
+  assert.equal(countCoreChatMessagesBefore(chat, 4, { canUseTools: false }), 2);
+  // With tool calling: indices 0, 2, and 3 (tool_invocations) enter coreChat before index 4
+  assert.equal(countCoreChatMessagesBefore(chat, 4, { canUseTools: true }), 3);
+  // Bounds clamping
+  assert.equal(countCoreChatMessagesBefore(chat, 0), 0);
+  assert.equal(countCoreChatMessagesBefore(chat, -3), 0);
+  assert.equal(countCoreChatMessagesBefore(chat, 99, { canUseTools: false }), 4);
+  // Live chat must remain completely untouched
+  assert.equal(chat.length, 6);
+});
+
+test('isSameActiveChatMessage guards against chat switches, character switches, and replaced chat arrays', () => {
+  const msg = { name: 'Evelyn', is_user: false, mes: 'Target' };
+  const chat = [{ name: 'Evelyn', mes: 'Greeting' }, { name: 'User', is_user: true, mes: 'Hi' }, msg];
+  const snapshot = {
+    chatId: 'chat_A',
+    groupId: null,
+    characterId: 2,
+    chatRef: chat,
+    mesId: 2,
+    messageRef: msg,
+  };
+
+  const makeCtx = (overrides = {}) => ({
+    chat,
+    groupId: null,
+    characterId: 2,
+    getCurrentChatId: () => 'chat_A',
+    ...overrides,
+  });
+
+  // Identical open 1-on-1 chat matches
+  assert.equal(isSameActiveChatMessage(makeCtx(), snapshot), true);
+  // Switched chat ID fails
+  assert.equal(isSameActiveChatMessage(makeCtx({ getCurrentChatId: () => 'chat_B' }), snapshot), false);
+  // Switched character in 1-on-1 chat fails
+  assert.equal(isSameActiveChatMessage(makeCtx({ characterId: 5 }), snapshot), false);
+  // Switched into group chat fails
+  assert.equal(isSameActiveChatMessage(makeCtx({ groupId: 'grp_1' }), snapshot), false);
+  // Chat reloaded into a new array reference fails
+  assert.equal(isSameActiveChatMessage(makeCtx({ chat: [...chat] }), snapshot), false);
+  // Target message slot replaced fails
+  const replacedChat = chat;
+  const orig = replacedChat[2];
+  replacedChat[2] = { ...orig };
+  assert.equal(isSameActiveChatMessage(makeCtx({ chat: replacedChat }), snapshot), false);
+  replacedChat[2] = orig;
+
+  // Group chat: SillyTavern's generateGroupWrapper temporarily changes characterId while generating;
+  // isSameActiveChatMessage must remain true as long as chatId, groupId, chatRef, and messageRef match
+  const groupSnapshot = {
+    chatId: 'group_chat_1',
+    groupId: 'grp_9',
+    characterId: undefined,
+    chatRef: chat,
+    mesId: 2,
+    messageRef: msg,
+  };
+  assert.equal(
+    isSameActiveChatMessage(
+      makeCtx({ getCurrentChatId: () => 'group_chat_1', groupId: 'grp_9', characterId: 1 }),
+      groupSnapshot,
+    ),
+    true,
+  );
+  // Different group ID fails
+  assert.equal(
+    isSameActiveChatMessage(
+      makeCtx({ getCurrentChatId: () => 'group_chat_1', groupId: 'grp_other', characterId: 1 }),
+      groupSnapshot,
+    ),
+    false,
+  );
+});
+
+test('resolveGroupMemberChIdForMessage identifies the exact group author by original_avatar, force_avatar, or name', () => {
+  const characters = [
+    { name: 'Alice', avatar: 'alice.png' },
+    { name: 'Bob', avatar: 'bob.png' },
+    { name: 'Bob', avatar: 'bob_alt.png' },
+    { name: 'Clara', avatar: 'clara v2.png' },
+  ];
+  const groups = [
+    { id: 'grp_1', members: ['alice.png', 'bob_alt.png', 'clara v2.png'] },
+  ];
+
+  // 1-on-1 chat (no groupId)
+  assert.deepEqual(
+    resolveGroupMemberChIdForMessage({ name: 'Alice' }, { groupId: null, groups, characters }),
+    { inGroup: false, chId: -1, memberName: 'Alice' },
+  );
+
+  // Priority 1: exact original_avatar match
+  assert.deepEqual(
+    resolveGroupMemberChIdForMessage(
+      { name: 'WrongName', original_avatar: 'bob_alt.png' },
+      { groupId: 'grp_1', groups, characters },
+    ),
+    { inGroup: true, chId: 2, memberName: 'Bob' },
+  );
+
+  // Priority 2: URL-encoded force_avatar thumbnail query
+  assert.deepEqual(
+    resolveGroupMemberChIdForMessage(
+      { name: 'Clara', force_avatar: '/thumbnail?type=avatar&file=clara%20v2.png' },
+      { groupId: 'grp_1', groups, characters },
+    ),
+    { inGroup: true, chId: 3, memberName: 'Clara' },
+  );
+
+  // Priority 3: legacy name match prefers current group member (bob_alt.png at index 2 over non-member bob.png at index 1)
+  assert.deepEqual(
+    resolveGroupMemberChIdForMessage(
+      { name: 'Bob' },
+      { groupId: 'grp_1', groups, characters },
+    ),
+    { inGroup: true, chId: 2, memberName: 'Bob' },
+  );
+
+  // Missing / deleted character returns chId: -1
+  assert.deepEqual(
+    resolveGroupMemberChIdForMessage(
+      { name: 'Ghost', original_avatar: 'deleted.png' },
+      { groupId: 'grp_1', groups, characters },
+    ),
+    { inGroup: true, chId: -1, memberName: 'Ghost' },
+  );
+});
+
+test('manifest.json uses an English display_name, registers generate_interceptor, and matches index.js version', () => {
+  const manifest = JSON.parse(fs.readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
+  const indexSrc = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+  const versionMatch = indexSrc.match(/const ECHOES_VERSION = '([^']+)'/);
+
+  assert.equal(/[\u4e00-\u9fff]/.test(manifest.display_name), false, `manifest.display_name must be English: ${manifest.display_name}`);
+  assert.equal(manifest.generate_interceptor, 'yantaiEchoesGenerateInterceptor');
+  assert.ok(typeof manifest.loading_order === 'number' && manifest.loading_order < 10);
+  assert.ok(versionMatch, 'index.js must declare ECHOES_VERSION');
+  assert.equal(manifest.version, versionMatch[1]);
+});
+
 
 

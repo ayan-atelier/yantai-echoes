@@ -74,9 +74,12 @@ export default {
   'retry.reason.abruptEnding': 'Abrupt mid-sentence cutoff',
 
   // Historical reroll & branching
-  'roll.busy': 'Another reroll is already in progress…',
-  'roll.noPromptError': 'Could not assemble prompt context for this message',
+  'roll.busy': 'Another generation is already in progress — please wait…',
   'roll.emptyResponseError': 'Received an empty response from the API',
+  'roll.chatChangedDiscard': 'Chat changed during reroll — discarded result without saving',
+  'roll.groupMemberMissing': 'Could not find group member "{name}" who wrote this message — re-add them to reroll this message',
+  'roll.reloadRequired': 'Please reload SillyTavern once so the updated Echoes interceptor is active, then try again',
+  'roll.stopped': 'Reroll stopped',
   'roll.hiddenSuccess': 'Generated swipe #{num} on hidden message #{mesId} (message remains hidden)',
   'roll.previewSuccess': 'Generated swipe #{num} on message #{mesId} (preview only — active swipe and later messages untouched)',
   'roll.failed': 'Reroll failed: {error}',

@@ -2,7 +2,7 @@
 
 # Echoes — Swipe Manager for SillyTavern
 
-![Version](https://img.shields.io/badge/version-1.3.2-c99868)
+![Version](https://img.shields.io/badge/version-1.3.3-c99868)
 ![SillyTavern](https://img.shields.io/badge/SillyTavern-1.14.0%2B-4a4a4a)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-5b7a68)
 

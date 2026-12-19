@@ -246,17 +246,84 @@ function buildHarnessHtml({ hostLang = 'en' } = {}) {
       },
     ];
 
+    let currentChatId = 'smoke_chat_1';
+    window.__yteGenLog = [];
+    window.__yteSaveChatCalls = 0;
+    window.__yteUnshallowCalls = [];
+    window.__yteNextGenHook = null;
+
     const mockCtx = {
       chat,
       chatMetadata: {},
+      groupId: null,
+      characterId: 0,
+      mainApi: 'openai',
+      characters: [
+        { name: 'Evelyn', avatar: 'evelyn.png' },
+        { name: 'Marcus', avatar: 'marcus.png' },
+      ],
+      groups: [
+        { id: 'grp_1', members: ['evelyn.png', 'marcus.png'] },
+      ],
       extensionSettings: {
         yantai_echoes: {
           enabled: true,
           autoRetryEnabled: true,
         },
       },
-      getCurrentChatId: () => 'smoke_chat_1',
-      saveChat: async () => {},
+      getCurrentChatId: () => currentChatId,
+      setCurrentChatIdForTest: (id) => { currentChatId = id; },
+      isToolCallingSupported: () => false,
+      unshallowCharacter: async (chId) => {
+        window.__yteUnshallowCalls.push(chId);
+      },
+      swipe: {
+        show() {},
+        refresh() {},
+      },
+      generate: async (type, options = {}) => {
+        const prevCharId = mockCtx.characterId;
+        const inGroup = Boolean(mockCtx.groupId);
+        if (inGroup && typeof options.force_chid === 'number') {
+          mockCtx.characterId = options.force_chid;
+        }
+        try {
+          const liveChatLenBefore = mockCtx.chat.length;
+          const coreChat = mockCtx.chat
+            .filter(x => !x.is_system)
+            .map((item, index) => ({ ...item, index }));
+          let aborted = false;
+          const abort = () => { aborted = true; };
+          if (typeof window.yantaiEchoesGenerateInterceptor === 'function') {
+            await window.yantaiEchoesGenerateInterceptor(coreChat, 4096, abort, type);
+          }
+          const entry = {
+            type,
+            options: { ...options },
+            liveChatLenDuring: mockCtx.chat.length,
+            liveChatLenBefore,
+            trimmedCoreChatLen: coreChat.length,
+            trimmedCoreChatNames: coreChat.map(m => m.name),
+            aborted,
+            activeCharIdDuring: mockCtx.characterId,
+          };
+          window.__yteGenLog.push(entry);
+          if (aborted) return undefined;
+          if (typeof window.__yteNextGenHook === 'function') {
+            const hook = window.__yteNextGenHook;
+            window.__yteNextGenHook = null;
+            return await hook(entry);
+          }
+          return 'Fresh historical reroll reply generated cleanly.';
+        } finally {
+          if (inGroup) {
+            mockCtx.characterId = prevCharId;
+          }
+        }
+      },
+      saveChat: async () => {
+        window.__yteSaveChatCalls += 1;
+      },
       saveSettingsDebounced: () => {},
       saveMetadataDebounced: () => {},
       messageFormatting: (txt) => '<p>' + String(txt || '').replace(/</g, '&lt;') + '</p>',
@@ -320,6 +387,12 @@ function startMockServer() {
       const ext = path.extname(abs).toLowerCase();
       res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
       fs.createReadStream(abs).pipe(res);
+      return;
+    }
+
+    if (pathname === '/scripts/reasoning.js') {
+      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+      res.end(`export function parseReasoningFromString(str) { return { reasoning: '', content: String(str ?? '') }; }`);
       return;
     }
 
@@ -611,6 +684,113 @@ async function runScenario(cdp, baseUrl, { name, width, height, hostLang, screen
   console.log(`✔ ${name} (${width}x${height}, lang=${bootState.lang}) passed`);
 }
 
+async function runHistoricalRerollSafetyScenario(cdp, baseUrl) {
+  await cdp.send('Emulation.setDeviceMetricsOverride', {
+    width: 1440,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+
+  await cdp.send('Page.navigate', { url: `${baseUrl}/smoke.html?host_lang=en` });
+  await waitForBoot(cdp);
+
+  // 1. 1-on-1 historical reroll on mes #2 leaves live chat untouched & trims ONLY coreChat
+  await cdp.evalJson(`document.querySelector('#chat .mes[mesid="2"] .swipe_left').click()`);
+  await new Promise(r => setTimeout(r, 80));
+  await cdp.evalJson(`document.querySelector('#chat .mes[mesid="2"] [data-action="reroll-floor"]').click()`);
+  await new Promise(r => setTimeout(r, 150));
+
+  const reroll1 = await cdp.evalJson(`({
+    genLog: window.__yteGenLog,
+    saveChatCalls: window.__yteSaveChatCalls,
+    liveChatLen: window.SillyTavern.getContext().chat.length,
+    mes2SwipesLen: window.SillyTavern.getContext().chat[2].swipes.length,
+    mes2LatestSwipe: window.SillyTavern.getContext().chat[2].swipes.at(-1),
+    errors: window.__yteErrors,
+  })`);
+  assert.deepEqual(reroll1.errors, [], 'historical reroll 1-on-1: zero errors');
+  assert.equal(reroll1.genLog.length, 1, 'historical reroll 1-on-1: generate called once');
+  assert.equal(reroll1.genLog[0].type, 'quiet', 'historical reroll 1-on-1: uses quiet generate');
+  assert.equal(reroll1.genLog[0].liveChatLenDuring, 5, 'historical reroll 1-on-1: live chat untouched during generation');
+  assert.equal(reroll1.genLog[0].trimmedCoreChatLen, 2, 'historical reroll 1-on-1: coreChat trimmed strictly before mes #2');
+  assert.equal(reroll1.liveChatLen, 5, 'historical reroll 1-on-1: live chat preserved after generation');
+  assert.equal(reroll1.mes2SwipesLen, 5, 'historical reroll 1-on-1: new swipe appended');
+  assert.equal(reroll1.saveChatCalls, 1, 'historical reroll 1-on-1: saveChat called once');
+
+  // 2. Group chat historical reroll passes force_chid of the exact message author (Marcus, index 1)
+  const groupRes = await cdp.evalJson(`(async () => {
+    const ctx = window.SillyTavern.getContext();
+    ctx.groupId = 'grp_1';
+    ctx.characterId = undefined;
+    ctx.chat[2].name = 'Marcus';
+    ctx.chat[2].original_avatar = 'marcus.png';
+    window.__yteUnshallowCalls = [];
+    const savesBefore = window.__yteSaveChatCalls;
+    document.querySelector('#chat .mes[mesid="2"] [data-action="reroll-floor"]').click();
+    await new Promise(r => setTimeout(r, 180));
+    return {
+      genEntry: window.__yteGenLog.at(-1),
+      unshallowCalls: window.__yteUnshallowCalls,
+      saveDelta: window.__yteSaveChatCalls - savesBefore,
+      liveChatLen: ctx.chat.length,
+      mes2SwipesLen: ctx.chat[2].swipes.length,
+      charIdAfter: ctx.characterId,
+      errors: window.__yteErrors,
+    };
+  })()`);
+  assert.deepEqual(groupRes.errors, [], 'group historical reroll: zero errors');
+  assert.deepEqual(groupRes.unshallowCalls, [1], 'group historical reroll: unshallowed exact author (Marcus chId=1)');
+  assert.equal(groupRes.genEntry.options.force_chid, 1, 'group historical reroll: passed force_chid=1 (not 0)');
+  assert.equal(groupRes.genEntry.activeCharIdDuring, 1, 'group historical reroll: prompt built for Marcus');
+  assert.equal(groupRes.genEntry.liveChatLenDuring, 5, 'group historical reroll: live chat untouched');
+  assert.equal(groupRes.genEntry.trimmedCoreChatLen, 2, 'group historical reroll: coreChat trimmed before mes #2');
+  assert.equal(groupRes.saveDelta, 1, 'group historical reroll: saved once');
+  assert.equal(groupRes.mes2SwipesLen, 6, 'group historical reroll: appended swipe to mes #2');
+
+  // 3. Mid-flight chat switch discards the result without mutating either chat or calling saveChat
+  const switchRes = await cdp.evalJson(`(async () => {
+    const ctx = window.SillyTavern.getContext();
+    const oldChat = ctx.chat;
+    const oldMes2 = oldChat[2];
+    const swipesBefore = oldMes2.swipes.length;
+    const savesBefore = window.__yteSaveChatCalls;
+    window.__yteToasts = [];
+
+    window.__yteNextGenHook = async () => {
+      await new Promise(r => setTimeout(r, 30));
+      ctx.setCurrentChatIdForTest('smoke_chat_2');
+      ctx.groupId = null;
+      ctx.characterId = 0;
+      ctx.chat = [
+        { name: 'Evelyn', is_user: false, is_system: false, mes: 'New chat greeting' },
+      ];
+      ctx.eventSource.emit(ctx.eventTypes.CHAT_CHANGED, 'smoke_chat_2');
+      await new Promise(r => setTimeout(r, 20));
+      return 'Stale reply from previous chat that must be discarded.';
+    };
+
+    document.querySelector('#chat .mes[mesid="2"] [data-action="reroll-floor"]').click();
+    await new Promise(r => setTimeout(r, 220));
+    return {
+      saveDelta: window.__yteSaveChatCalls - savesBefore,
+      oldSwipesDelta: oldMes2.swipes.length - swipesBefore,
+      newChatLen: ctx.chat.length,
+      toasts: window.__yteToasts,
+      errors: window.__yteErrors,
+    };
+  })()`);
+  assert.deepEqual(switchRes.errors, [], 'chat-switch guard: zero errors');
+  assert.equal(switchRes.saveDelta, 0, 'chat-switch guard: saveChat NOT called');
+  assert.equal(switchRes.oldSwipesDelta, 0, 'chat-switch guard: old chat message NOT mutated');
+  assert.equal(switchRes.newChatLen, 1, 'chat-switch guard: new chat NOT mutated');
+  assert.ok(
+    switchRes.toasts.some(t => /discarded/i.test(String(t.m || ''))),
+    `chat-switch guard: discard toast shown (got: ${JSON.stringify(switchRes.toasts)})`,
+  );
+  console.log('✔ historical-reroll-safety (live chat untouched + group force_chid + chat-switch guard) passed');
+}
+
 async function main() {
   const chromePath = findBrowserExecutable();
   if (!chromePath) {
@@ -632,6 +812,7 @@ async function main() {
     await runScenario(cdp, server.baseUrl, { name: 'desktop-en', width: 1440, height: 900, hostLang: 'en', screenshotDir });
     await runScenario(cdp, server.baseUrl, { name: 'mobile-en', width: 390, height: 844, hostLang: 'en', screenshotDir });
     await runScenario(cdp, server.baseUrl, { name: 'desktop-zh', width: 1440, height: 900, hostLang: 'zh-cn', screenshotDir });
+    await runHistoricalRerollSafetyScenario(cdp, server.baseUrl);
 
     assert.deepEqual(server.missingAssets, [], `Zero 404 assets: ${server.missingAssets.join(', ')}`);
     console.log('ALL ECHOES BROWSER SMOKE TESTS PASSED!');
