@@ -11,6 +11,7 @@ import {
   formatByteSize,
   getFloorNote,
   getMessagePurgeableHiddenSwipes,
+  getMessagePurgeableUnselectedSwipes,
   getMessageSwipes,
   getSwipeMeta,
   groupFavoritesByFloor,
@@ -21,21 +22,23 @@ import {
   normalizeSettings,
   permanentlyDeleteSwipes,
   purgeChatHiddenSwipes,
+  purgeChatUnselectedSwipes,
   resolveGroupMemberChIdForMessage,
   setFloorNote,
   setSwipeMeta,
   sortFavoriteItems,
   summarizeChatHiddenSwipes,
+  summarizeChatUnselectedSwipes,
   summarizeMessageEchoes,
-} from './core.js?v=1.3.4';
+} from './core.js?v=1.3.5';
 import {
   getActiveLang,
   syncActiveLang,
   t,
-} from './i18n.js?v=1.3.4';
+} from './i18n.js?v=1.3.5';
 
 const EXTENSION_KEY = 'yantai_echoes';
-const ECHOES_VERSION = '1.3.4';
+const ECHOES_VERSION = '1.3.5';
 const CONTROL_KEY = Symbol.for('yantai.control.registry.v1');
 const MODAL_ID = 'yte-overview-modal';
 const FAVORITES_MODAL_ID = 'yte-favorites-modal';
@@ -1172,10 +1175,12 @@ const modalState = {
   confirmMakeCanonicalSwipeId: -1,
   confirmDeleteSwipeId: -1,
   confirmPurgeFloorHidden: false,
+  confirmPurgeFloorUnselected: false,
 };
 
 const settingsModalState = {
   confirmPurgeChatHidden: false,
+  confirmPurgeChatUnselected: false,
 };
 
 function closeOverviewModal() {
@@ -1184,6 +1189,7 @@ function closeOverviewModal() {
   modalState.confirmMakeCanonicalSwipeId = -1;
   modalState.confirmDeleteSwipeId = -1;
   modalState.confirmPurgeFloorHidden = false;
+  modalState.confirmPurgeFloorUnselected = false;
   const modal = document.getElementById(MODAL_ID);
   if (modal) {
     try {
@@ -1211,6 +1217,7 @@ function openOverviewModal(mesId, { initialFilter = 'visible' } = {}) {
   modalState.confirmMakeCanonicalSwipeId = -1;
   modalState.confirmDeleteSwipeId = -1;
   modalState.confirmPurgeFloorHidden = false;
+  modalState.confirmPurgeFloorUnselected = false;
 
   renderOverviewModal({ rebuildShell: true });
 }
@@ -1246,6 +1253,7 @@ function renderOverviewModal({ rebuildShell = false } = {}) {
       modalState.confirmMakeCanonicalSwipeId = -1;
       modalState.confirmDeleteSwipeId = -1;
       modalState.confirmPurgeFloorHidden = false;
+      modalState.confirmPurgeFloorUnselected = false;
       modal.remove();
     });
     document.body.appendChild(modal);
@@ -1328,6 +1336,7 @@ function renderOverviewModal({ rebuildShell = false } = {}) {
   const subbarEl = modal.querySelector('.yte-modal-subbar');
   if (subbarEl) {
     if (modalState.filter === 'hidden' && summary.hiddenCount > 0) {
+      modalState.confirmPurgeFloorUnselected = false;
       const purgePlan = getMessagePurgeableHiddenSwipes(message);
       const canPurgeCount = purgePlan.purgeableIndices.length;
       const skippedCount = purgePlan.skippedCanonicalCount + purgePlan.skippedStarredCount;
@@ -1362,8 +1371,44 @@ function renderOverviewModal({ rebuildShell = false } = {}) {
           </div>
         `;
       }
+    } else if (modalState.filter === 'visible') {
+      modalState.confirmPurgeFloorHidden = false;
+      const unselectedPlan = getMessagePurgeableUnselectedSwipes(message);
+      const canPurgeCount = unselectedPlan.purgeableIndices.length;
+      if (canPurgeCount > 0) {
+        subbarEl.hidden = false;
+        const sizeBadge = formatByteSize(unselectedPlan.reclaimBytes);
+        if (modalState.confirmPurgeFloorUnselected) {
+          const skippedTip = unselectedPlan.skippedStarredCount > 0
+            ? t('overview.unselectedSkippedTip', { count: unselectedPlan.skippedStarredCount })
+            : '';
+          subbarEl.innerHTML = `
+            <div class="yte-confirm-strip is-danger yte-subbar-confirm">
+              <span>${t('overview.unselectedConfirm', { count: canPurgeCount, size: sizeBadge, skippedTip: esc(skippedTip) })}</span>
+              <div class="yte-confirm-btns">
+                <button type="button" class="yte-btn yte-btn-danger" data-modal-action="confirm-purge-floor-unselected">${esc(t('overview.confirmDeleteBtn'))}</button>
+                <button type="button" class="yte-btn" data-modal-action="cancel-purge-floor-unselected">${esc(t('common.cancel'))}</button>
+              </div>
+            </div>
+          `;
+        } else {
+          subbarEl.innerHTML = `
+            <span class="yte-modal-subbar-tip">${esc(t('overview.unselectedTip', { count: canPurgeCount, size: sizeBadge }))}</span>
+            <div class="yte-modal-subbar-actions">
+              <button type="button" class="yte-btn yte-btn-danger-ghost" data-modal-action="ask-purge-floor-unselected" title="${esc(t('overview.unselectedTitle', { count: canPurgeCount, size: sizeBadge }))}">
+                <i class="fa-regular fa-trash-can"></i> ${esc(t('overview.unselectedBtn', { count: canPurgeCount, size: sizeBadge }))}
+              </button>
+            </div>
+          `;
+        }
+      } else {
+        modalState.confirmPurgeFloorUnselected = false;
+        subbarEl.hidden = true;
+        subbarEl.innerHTML = '';
+      }
     } else {
       modalState.confirmPurgeFloorHidden = false;
+      modalState.confirmPurgeFloorUnselected = false;
       subbarEl.hidden = true;
       subbarEl.innerHTML = '';
     }
@@ -1622,12 +1667,14 @@ async function onModalClick(event) {
     modalState.filter = btn.dataset.filter || 'visible';
     modalState.confirmDeleteSwipeId = -1;
     modalState.confirmPurgeFloorHidden = false;
+    modalState.confirmPurgeFloorUnselected = false;
     renderOverviewModal();
     return;
   }
   if (action === 'ask-delete-swipe') {
     modalState.confirmMakeCanonicalSwipeId = -1;
     modalState.confirmPurgeFloorHidden = false;
+    modalState.confirmPurgeFloorUnselected = false;
     modalState.confirmDeleteSwipeId = swipeId;
     renderOverviewModal();
     return;
@@ -1669,6 +1716,7 @@ async function onModalClick(event) {
   if (action === 'ask-purge-floor-hidden') {
     modalState.confirmDeleteSwipeId = -1;
     modalState.confirmMakeCanonicalSwipeId = -1;
+    modalState.confirmPurgeFloorUnselected = false;
     modalState.confirmPurgeFloorHidden = true;
     renderOverviewModal();
     return;
@@ -1706,6 +1754,49 @@ async function onModalClick(event) {
     renderOverviewModal();
     if (favoritesModalState.open) renderFavoritesOverviewModal({ rebuildShell: false });
     notify(t('toast.purgeFloorDone', { count: res.deletedCount, size: formatByteSize(res.reclaimBytes) }), 'success');
+    return;
+  }
+  if (action === 'ask-purge-floor-unselected') {
+    modalState.confirmDeleteSwipeId = -1;
+    modalState.confirmMakeCanonicalSwipeId = -1;
+    modalState.confirmPurgeFloorHidden = false;
+    modalState.confirmPurgeFloorUnselected = true;
+    renderOverviewModal();
+    return;
+  }
+  if (action === 'cancel-purge-floor-unselected') {
+    modalState.confirmPurgeFloorUnselected = false;
+    renderOverviewModal();
+    return;
+  }
+  if (action === 'confirm-purge-floor-unselected') {
+    if (rollingMesId !== -1 || autoRetryState.isGenerating) {
+      notify(t('toast.generatingCannotPurge'), 'warning');
+      return;
+    }
+    modalState.confirmPurgeFloorUnselected = false;
+    const plan = getMessagePurgeableUnselectedSwipes(message);
+    if (!plan.purgeableIndices.length) {
+      renderOverviewModal();
+      notify(t('toast.nothingToPurgeUnselected'), 'info');
+      return;
+    }
+    const res = permanentlyDeleteSwipes(message, plan.purgeableIndices, { allowCanonical: false });
+    if (!res.ok || res.deletedCount === 0) {
+      renderOverviewModal();
+      notify(t('toast.purgeFailed'), 'warning');
+      return;
+    }
+    if (ctx.chatMetadata && typeof ctx.chatMetadata === 'object') {
+      ctx.chatMetadata.tainted = true;
+    }
+    restoreMessageToCanonicalDom(mesId, { keepExpanded: false });
+    modalState.expandedSwipeIds.clear();
+    await persistChatNow();
+    decorateMessageElement(mesId);
+    renderOverviewModal();
+    if (favoritesModalState.open) renderFavoritesOverviewModal({ rebuildShell: false });
+    notify(t('toast.purgeFloorUnselectedDone', { count: res.deletedCount, size: formatByteSize(res.reclaimBytes) }), 'success');
     return;
   }
   if (action === 'reroll-floor') {
@@ -2168,6 +2259,9 @@ function renderFavoritesOverviewModal({ rebuildShell = false } = {}) {
         <header class="yte-modal-head">
           <h3 class="yte-modal-title"></h3>
           <div class="yte-modal-head-actions">
+            <button type="button" class="yte-btn" data-fav-action="open-settings" title="${esc(t('overview.settingsTitle'))}">
+              <i class="fa-solid fa-gear"></i> ${esc(t('common.settings'))}
+            </button>
             <button type="button" class="yte-modal-close" data-fav-action="close" title="${esc(t('common.close'))}"><i class="fa-solid fa-xmark"></i></button>
           </div>
         </header>
@@ -2406,6 +2500,11 @@ async function onFavoritesModalClick(event) {
   const action = btn.dataset.favAction;
   if (action === 'close') {
     closeFavoritesOverviewModal();
+    return;
+  }
+  if (action === 'open-settings') {
+    closeFavoritesOverviewModal();
+    openSettingsModal();
     return;
   }
   if (action === 'filter') {
@@ -2900,6 +2999,7 @@ function renderSettingsModal() {
         openFavoritesOverviewModal();
       } else if (action === 'reset') {
         settingsModalState.confirmPurgeChatHidden = false;
+        settingsModalState.confirmPurgeChatUnselected = false;
         const keepLang = getSettings().language;
         updateSettings({ ...DEFAULT_SETTINGS, language: keepLang });
         notify(t('toast.settingsResetDone'), 'info');
@@ -2910,6 +3010,7 @@ function renderSettingsModal() {
       } else if (action === 'pick-minchars') {
         updateSettings({ autoRetryMinChars: Number(actBtn.dataset.val) || 0 });
       } else if (action === 'ask-purge-chat-hidden') {
+        settingsModalState.confirmPurgeChatUnselected = false;
         settingsModalState.confirmPurgeChatHidden = true;
         renderSettingsModal();
       } else if (action === 'cancel-purge-chat-hidden') {
@@ -2944,6 +3045,10 @@ function renderSettingsModal() {
         await persistChatNow();
         if (modalState.open) {
           modalState.expandedSwipeIds.clear();
+          modalState.confirmDeleteSwipeId = -1;
+          modalState.confirmMakeCanonicalSwipeId = -1;
+          modalState.confirmPurgeFloorHidden = false;
+          modalState.confirmPurgeFloorUnselected = false;
           renderOverviewModal();
         }
         if (favoritesModalState.open) {
@@ -2951,6 +3056,53 @@ function renderSettingsModal() {
         }
         renderSettingsModal();
         notify(t('toast.cleanupDone', { floors: res.floorCount, count: res.deletedCount, size: formatByteSize(res.reclaimBytes) }), 'success');
+      } else if (action === 'ask-purge-chat-unselected') {
+        settingsModalState.confirmPurgeChatHidden = false;
+        settingsModalState.confirmPurgeChatUnselected = true;
+        renderSettingsModal();
+      } else if (action === 'cancel-purge-chat-unselected') {
+        settingsModalState.confirmPurgeChatUnselected = false;
+        renderSettingsModal();
+      } else if (action === 'confirm-purge-chat-unselected') {
+        if (rollingMesId !== -1 || autoRetryState.isGenerating) {
+          notify(t('toast.generatingCannotCleanup'), 'warning');
+          return;
+        }
+        settingsModalState.confirmPurgeChatUnselected = false;
+        const liveCtx = getCtx();
+        const liveChat = liveCtx?.chat;
+        if (!Array.isArray(liveChat) || liveChat.length <= 1) {
+          renderSettingsModal();
+          notify(t('toast.noActiveChat'), 'info');
+          return;
+        }
+        const res = purgeChatUnselectedSwipes(liveChat);
+        if (res.deletedCount === 0) {
+          renderSettingsModal();
+          notify(t('toast.nothingToCleanupUnselected'), 'info');
+          return;
+        }
+        if (liveCtx.chatMetadata && typeof liveCtx.chatMetadata === 'object') {
+          liveCtx.chatMetadata.tainted = true;
+        }
+        for (const affectedMesId of res.affectedMesIds) {
+          restoreMessageToCanonicalDom(affectedMesId, { keepExpanded: false });
+          decorateMessageElement(affectedMesId);
+        }
+        await persistChatNow();
+        if (modalState.open) {
+          modalState.expandedSwipeIds.clear();
+          modalState.confirmDeleteSwipeId = -1;
+          modalState.confirmMakeCanonicalSwipeId = -1;
+          modalState.confirmPurgeFloorHidden = false;
+          modalState.confirmPurgeFloorUnselected = false;
+          renderOverviewModal();
+        }
+        if (favoritesModalState.open) {
+          renderFavoritesOverviewModal({ rebuildShell: false });
+        }
+        renderSettingsModal();
+        notify(t('toast.cleanupUnselectedDone', { floors: res.floorCount, count: res.deletedCount, size: formatByteSize(res.reclaimBytes) }), 'success');
       }
     });
     modal.addEventListener('change', event => {
@@ -2966,6 +3118,7 @@ function renderSettingsModal() {
     });
     modal.addEventListener('close', () => {
       settingsModalState.confirmPurgeChatHidden = false;
+      settingsModalState.confirmPurgeChatUnselected = false;
       modal.remove();
     });
     document.body.appendChild(modal);
@@ -2994,10 +3147,109 @@ function renderSettingsModal() {
   const liveChatForStats = getCtx()?.chat;
   const hasActiveChat = Array.isArray(liveChatForStats) && liveChatForStats.length > 1;
   const chatHiddenStats = hasActiveChat ? summarizeChatHiddenSwipes(liveChatForStats) : null;
+  const chatUnselectedStats = hasActiveChat ? summarizeChatUnselectedSwipes(liveChatForStats) : null;
   const chatPurgeSizeLabel = chatHiddenStats ? formatByteSize(chatHiddenStats.reclaimBytes) : '0 B';
+  const chatUnselectedSizeLabel = chatUnselectedStats ? formatByteSize(chatUnselectedStats.reclaimBytes) : '0 B';
   if (!chatHiddenStats || chatHiddenStats.purgeableCount === 0) {
     settingsModalState.confirmPurgeChatHidden = false;
   }
+  if (!chatUnselectedStats || chatUnselectedStats.purgeableCount === 0) {
+    settingsModalState.confirmPurgeChatUnselected = false;
+  }
+  const chatCleanupHiddenHtml = chatHiddenStats && chatHiddenStats.purgeableCount > 0
+    ? (settingsModalState.confirmPurgeChatHidden
+      ? `<div class="yte-setting-row is-stack">
+           <div class="yte-confirm-strip is-danger">
+             <span>${t('settings.cleanupConfirm', {
+               floors: chatHiddenStats.floorCount,
+               count: chatHiddenStats.purgeableCount,
+               size: chatPurgeSizeLabel,
+               protectedNote: chatHiddenStats.skippedProtectedCount > 0
+                 ? esc(t('settings.cleanupConfirmProtected', { count: chatHiddenStats.skippedProtectedCount }))
+                 : '',
+             })}</span>
+             <div class="yte-confirm-btns">
+               <button type="button" class="yte-btn yte-btn-danger" data-settings-action="confirm-purge-chat-hidden">${esc(t('settings.cleanupConfirmBtn'))}</button>
+               <button type="button" class="yte-btn" data-settings-action="cancel-purge-chat-hidden">${esc(t('common.cancel'))}</button>
+             </div>
+           </div>
+         </div>`
+      : `<div class="yte-setting-row is-stack">
+           <div class="yte-setting-copy">
+             <b>${esc(t('settings.cleanupReadyTitle'))}</b>
+             <small>${t('settings.cleanupReadyDesc', {
+               floors: chatHiddenStats.floorCount,
+               count: chatHiddenStats.purgeableCount,
+               size: chatPurgeSizeLabel,
+               protectedNote: chatHiddenStats.skippedProtectedCount > 0
+                 ? esc(t('settings.cleanupReadyProtected', { count: chatHiddenStats.skippedProtectedCount }))
+                 : '',
+             })}</small>
+           </div>
+           <div class="yte-settings-cleanup-actions">
+             <button type="button" class="yte-btn yte-btn-danger-ghost" data-settings-action="ask-purge-chat-hidden">
+               <i class="fa-regular fa-trash-can"></i> ${esc(t('settings.cleanupBtn', { count: chatHiddenStats.purgeableCount, size: chatPurgeSizeLabel }))}
+             </button>
+           </div>
+         </div>`)
+    : `<div class="yte-setting-row is-stack">
+         <div class="yte-setting-copy">
+           <b>${esc(t('settings.cleanupCleanTitle'))}</b>
+           <small>${esc(t('settings.cleanupCleanDesc', {
+             protectedNote: chatHiddenStats && chatHiddenStats.skippedProtectedCount > 0
+               ? t('settings.cleanupCleanProtected', { count: chatHiddenStats.skippedProtectedCount })
+               : '',
+           }))}</small>
+         </div>
+       </div>`;
+
+  const chatCleanupUnselectedHtml = chatUnselectedStats && chatUnselectedStats.purgeableCount > 0
+    ? (settingsModalState.confirmPurgeChatUnselected
+      ? `<div class="yte-setting-row is-stack">
+           <div class="yte-confirm-strip is-danger">
+             <span>${t('settings.cleanupUnselectedConfirm', {
+               floors: chatUnselectedStats.floorCount,
+               count: chatUnselectedStats.purgeableCount,
+               size: chatUnselectedSizeLabel,
+               protectedNote: chatUnselectedStats.skippedStarredCount > 0
+                 ? esc(t('settings.cleanupUnselectedConfirmProtected', { count: chatUnselectedStats.skippedStarredCount }))
+                 : '',
+             })}</span>
+             <div class="yte-confirm-btns">
+               <button type="button" class="yte-btn yte-btn-danger" data-settings-action="confirm-purge-chat-unselected">${esc(t('settings.cleanupConfirmBtn'))}</button>
+               <button type="button" class="yte-btn" data-settings-action="cancel-purge-chat-unselected">${esc(t('common.cancel'))}</button>
+             </div>
+           </div>
+         </div>`
+      : `<div class="yte-setting-row is-stack">
+           <div class="yte-setting-copy">
+             <b>${esc(t('settings.cleanupUnselectedReadyTitle'))}</b>
+             <small>${t('settings.cleanupUnselectedReadyDesc', {
+               floors: chatUnselectedStats.floorCount,
+               count: chatUnselectedStats.purgeableCount,
+               size: chatUnselectedSizeLabel,
+               protectedNote: chatUnselectedStats.skippedStarredCount > 0
+                 ? esc(t('settings.cleanupUnselectedReadyProtected', { count: chatUnselectedStats.skippedStarredCount }))
+                 : '',
+             })}</small>
+           </div>
+           <div class="yte-settings-cleanup-actions">
+             <button type="button" class="yte-btn yte-btn-danger-ghost" data-settings-action="ask-purge-chat-unselected">
+               <i class="fa-regular fa-trash-can"></i> ${esc(t('settings.cleanupUnselectedBtn', { count: chatUnselectedStats.purgeableCount, size: chatUnselectedSizeLabel }))}
+             </button>
+           </div>
+         </div>`)
+    : `<div class="yte-setting-row is-stack">
+         <div class="yte-setting-copy">
+           <b>${esc(t('settings.cleanupUnselectedCleanTitle'))}</b>
+           <small>${esc(t('settings.cleanupUnselectedCleanDesc', {
+             protectedNote: chatUnselectedStats && chatUnselectedStats.skippedStarredCount > 0
+               ? t('settings.cleanupUnselectedCleanProtected', { count: chatUnselectedStats.skippedStarredCount })
+               : '',
+           }))}</small>
+         </div>
+       </div>`;
+
   const chatCleanupHtml = !hasActiveChat
     ? `<div class="yte-setting-row is-stack">
          <div class="yte-setting-copy">
@@ -3005,52 +3257,7 @@ function renderSettingsModal() {
            <small>${esc(t('settings.cleanupNoChatDesc'))}</small>
          </div>
        </div>`
-    : (chatHiddenStats.purgeableCount === 0
-      ? `<div class="yte-setting-row is-stack">
-           <div class="yte-setting-copy">
-             <b>${esc(t('settings.cleanupCleanTitle'))}</b>
-             <small>${esc(t('settings.cleanupCleanDesc', {
-               protectedNote: chatHiddenStats.skippedProtectedCount > 0
-                 ? t('settings.cleanupCleanProtected', { count: chatHiddenStats.skippedProtectedCount })
-                 : '',
-             }))}</small>
-           </div>
-         </div>`
-      : (settingsModalState.confirmPurgeChatHidden
-        ? `<div class="yte-setting-row is-stack">
-             <div class="yte-confirm-strip is-danger">
-               <span>${t('settings.cleanupConfirm', {
-                 floors: chatHiddenStats.floorCount,
-                 count: chatHiddenStats.purgeableCount,
-                 size: chatPurgeSizeLabel,
-                 protectedNote: chatHiddenStats.skippedProtectedCount > 0
-                   ? esc(t('settings.cleanupConfirmProtected', { count: chatHiddenStats.skippedProtectedCount }))
-                   : '',
-               })}</span>
-               <div class="yte-confirm-btns">
-                 <button type="button" class="yte-btn yte-btn-danger" data-settings-action="confirm-purge-chat-hidden">${esc(t('settings.cleanupConfirmBtn'))}</button>
-                 <button type="button" class="yte-btn" data-settings-action="cancel-purge-chat-hidden">${esc(t('common.cancel'))}</button>
-               </div>
-             </div>
-           </div>`
-        : `<div class="yte-setting-row is-stack">
-             <div class="yte-setting-copy">
-               <b>${esc(t('settings.cleanupReadyTitle'))}</b>
-               <small>${t('settings.cleanupReadyDesc', {
-                 floors: chatHiddenStats.floorCount,
-                 count: chatHiddenStats.purgeableCount,
-                 size: chatPurgeSizeLabel,
-                 protectedNote: chatHiddenStats.skippedProtectedCount > 0
-                   ? esc(t('settings.cleanupReadyProtected', { count: chatHiddenStats.skippedProtectedCount }))
-                   : '',
-               })}</small>
-             </div>
-             <div class="yte-settings-cleanup-actions">
-               <button type="button" class="yte-btn yte-btn-danger-ghost" data-settings-action="ask-purge-chat-hidden">
-                 <i class="fa-regular fa-trash-can"></i> ${esc(t('settings.cleanupBtn', { count: chatHiddenStats.purgeableCount, size: chatPurgeSizeLabel }))}
-               </button>
-             </div>
-           </div>`));
+    : `${chatCleanupUnselectedHtml}${chatCleanupHiddenHtml}`;
 
   modal.innerHTML = `
     <section class="yte-modal yte-settings-modal" aria-label="${esc(t('settings.ariaLabel'))}">
@@ -3187,6 +3394,7 @@ function renderSettingsModal() {
 
 function openSettingsModal() {
   settingsModalState.confirmPurgeChatHidden = false;
+  settingsModalState.confirmPurgeChatUnselected = false;
   renderSettingsModal();
 }
 

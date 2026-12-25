@@ -1002,6 +1002,148 @@ export function purgeChatHiddenSwipes(chat) {
 }
 
 /**
+ * Plan which unselected swipes (non-active, non-starred, non-noted — whether visible
+ * or hidden) on a single floor are safe to permanently delete.
+ * Always protects the active canonical swipe, starred/noted swipes by default,
+ * and guarantees at least 1 swipe remains on the message.
+ * @param {object} message
+ * @param {{ protectStarredOrNoted?: boolean, protectCanonical?: boolean }} [options]
+ */
+export function getMessagePurgeableUnselectedSwipes(
+  message,
+  { protectStarredOrNoted = true, protectCanonical = true } = {},
+) {
+  const summary = summarizeMessageEchoes(message);
+  const purgeableIndices = [];
+  let skippedCanonicalCount = 0;
+  let skippedStarredCount = 0;
+  let reclaimBytes = 0;
+
+  if (summary.total <= 1) {
+    return {
+      total: summary.total,
+      purgeableIndices,
+      skippedCanonicalCount,
+      skippedStarredCount,
+      reclaimBytes,
+    };
+  }
+
+  for (const item of summary.items) {
+    if (protectCanonical && item.isCanonical) {
+      skippedCanonicalCount += 1;
+      continue;
+    }
+    if (protectStarredOrNoted && (item.meta.starred || Boolean(item.meta.note))) {
+      skippedStarredCount += 1;
+      continue;
+    }
+    purgeableIndices.push(item.index);
+  }
+
+  // Hard safety guard: never leave a message with 0 swipes.
+  if (purgeableIndices.length >= summary.total) {
+    purgeableIndices.pop();
+  }
+
+  for (const idx of purgeableIndices) {
+    reclaimBytes += estimateSwipeBytes(message, idx);
+  }
+
+  return {
+    total: summary.total,
+    purgeableIndices,
+    skippedCanonicalCount,
+    skippedStarredCount,
+    reclaimBytes,
+  };
+}
+
+/**
+ * Scan the entire active chat for purgeable non-active, non-starred/noted swipes
+ * across all eligible AI floors (never touches message #0 greetings or user messages).
+ * @param {Array<object>} chat
+ */
+export function summarizeChatUnselectedSwipes(chat) {
+  const floors = [];
+  let purgeableCount = 0;
+  let skippedStarredCount = 0;
+  let skippedCanonicalCount = 0;
+  let reclaimBytes = 0;
+
+  if (!Array.isArray(chat)) {
+    return {
+      floorCount: 0,
+      purgeableCount: 0,
+      skippedStarredCount: 0,
+      skippedCanonicalCount: 0,
+      reclaimBytes: 0,
+      floors,
+    };
+  }
+
+  for (let mesId = 1; mesId < chat.length; mesId++) {
+    const message = chat[mesId];
+    if (!isEchoesEligibleMessage(mesId, message)) continue;
+    const plan = getMessagePurgeableUnselectedSwipes(message, {
+      protectStarredOrNoted: true,
+      protectCanonical: true,
+    });
+    skippedStarredCount += plan.skippedStarredCount;
+    skippedCanonicalCount += plan.skippedCanonicalCount;
+    if (plan.purgeableIndices.length > 0) {
+      purgeableCount += plan.purgeableIndices.length;
+      reclaimBytes += plan.reclaimBytes;
+      floors.push({
+        mesId,
+        purgeableIndices: plan.purgeableIndices,
+        reclaimBytes: plan.reclaimBytes,
+      });
+    }
+  }
+
+  return {
+    floorCount: floors.length,
+    purgeableCount,
+    skippedStarredCount,
+    skippedCanonicalCount,
+    reclaimBytes,
+    floors,
+  };
+}
+
+/**
+ * Permanently delete all non-active, non-starred/noted swipes across every eligible
+ * AI floor in the active chat (never touches message #0 greetings, active swipes,
+ * or starred/noted swipes).
+ * @param {Array<object>} chat
+ */
+export function purgeChatUnselectedSwipes(chat) {
+  const summary = summarizeChatUnselectedSwipes(chat);
+  let deletedCount = 0;
+  let reclaimBytes = 0;
+  const affectedMesIds = [];
+
+  for (const floor of summary.floors) {
+    const res = permanentlyDeleteSwipes(chat[floor.mesId], floor.purgeableIndices, { allowCanonical: false });
+    if (res.ok && res.deletedCount > 0) {
+      deletedCount += res.deletedCount;
+      reclaimBytes += res.reclaimBytes;
+      affectedMesIds.push(floor.mesId);
+    }
+  }
+
+  return {
+    floorCount: affectedMesIds.length,
+    deletedCount,
+    skippedStarredCount: summary.skippedStarredCount,
+    skippedCanonicalCount: summary.skippedCanonicalCount,
+    reclaimBytes,
+    affectedMesIds,
+  };
+}
+
+/**
  * Count how many regular (non-system, non-tool-invocation) messages appear strictly before
  * `targetMesId` in `chat`.
  *

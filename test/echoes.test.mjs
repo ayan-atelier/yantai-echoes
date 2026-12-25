@@ -14,6 +14,7 @@ import {
   formatByteSize,
   getFloorNote,
   getMessagePurgeableHiddenSwipes,
+  getMessagePurgeableUnselectedSwipes,
   getSwipeMeta,
   groupFavoritesByFloor,
   hashSwipeText,
@@ -24,11 +25,13 @@ import {
   normalizeSettings,
   permanentlyDeleteSwipes,
   purgeChatHiddenSwipes,
+  purgeChatUnselectedSwipes,
   resolveGroupMemberChIdForMessage,
   setFloorNote,
   setSwipeMeta,
   sortFavoriteItems,
   summarizeChatHiddenSwipes,
+  summarizeChatUnselectedSwipes,
   summarizeMessageEchoes,
 } from '../core.js';
 import {
@@ -828,6 +831,110 @@ test('manifest.json uses an English display_name, registers generate_interceptor
   assert.ok(typeof manifest.loading_order === 'number' && manifest.loading_order < 10);
   assert.ok(versionMatch, 'index.js must declare ECHOES_VERSION');
   assert.equal(manifest.version, versionMatch[1]);
+});
+
+test('v1.3.5 getMessagePurgeableUnselectedSwipes & purgeChatUnselectedSwipes keep active, starred, noted, and floor #0 greetings intact', () => {
+  const greetingMsg = {
+    is_user: false,
+    mes: 'Greeting 2',
+    swipe_id: 1,
+    swipes: ['Greeting 1', 'Greeting 2', 'Greeting 3'],
+    swipe_info: [{}, {}, {}],
+    extra: {},
+  };
+  const userMsg = {
+    is_user: true,
+    mes: 'Player input',
+    swipe_id: 0,
+    swipes: ['Player input', 'Alt input'],
+    extra: {},
+  };
+  const aiFloor2 = {
+    is_user: false,
+    mes: 'Active canonical roll',
+    swipe_id: 2,
+    swipes: [
+      'Plain unselected roll A',
+      'Starred favorite roll',
+      'Active canonical roll',
+      'Noted roll',
+      'Hidden plain roll B',
+    ],
+    swipe_info: [{ id: 0 }, { id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }],
+    extra: {},
+  };
+  setSwipeMeta(aiFloor2, 1, { starred: true });
+  setSwipeMeta(aiFloor2, 3, { note: '甜线备选' });
+  setSwipeMeta(aiFloor2, 4, { hidden: true });
+
+  const aiFloor3AllProtected = {
+    is_user: false,
+    mes: 'Only active',
+    swipe_id: 0,
+    swipes: ['Only active', 'Starred alt'],
+    swipe_info: [{ id: 0 }, { id: 1 }],
+    extra: {},
+  };
+  setSwipeMeta(aiFloor3AllProtected, 1, { starred: true });
+
+  const aiFloor4HiddenStory = {
+    is_user: false,
+    is_system: true,
+    mes: 'Hidden story active',
+    swipe_id: 1,
+    swipes: ['Old forgotten roll 1', 'Hidden story active', 'Old forgotten roll 2'],
+    swipe_info: [{ id: 0 }, { id: 1 }, { id: 2 }],
+    extra: {},
+  };
+
+  // Single-floor planner check
+  const plan2 = getMessagePurgeableUnselectedSwipes(aiFloor2);
+  assert.deepEqual(plan2.purgeableIndices, [0, 4], 'only non-active, non-starred/noted swipes (visible or hidden) are targeted');
+  assert.equal(plan2.skippedCanonicalCount, 1);
+  assert.equal(plan2.skippedStarredCount, 2);
+  assert.ok(plan2.reclaimBytes > 0);
+
+  const plan3 = getMessagePurgeableUnselectedSwipes(aiFloor3AllProtected);
+  assert.deepEqual(plan3.purgeableIndices, []);
+  assert.equal(plan3.skippedStarredCount, 1);
+
+  const chat = [greetingMsg, userMsg, aiFloor2, aiFloor3AllProtected, aiFloor4HiddenStory];
+  const summary = summarizeChatUnselectedSwipes(chat);
+  assert.equal(summary.floorCount, 2, 'only floors #2 and #4 have purgeable unselected swipes');
+  assert.equal(summary.purgeableCount, 4, '2 from floor #2 + 2 from hidden story floor #4');
+  assert.equal(summary.skippedStarredCount, 3, '2 on floor #2 + 1 on floor #3');
+  assert.deepEqual(summary.floors.map(f => f.mesId), [2, 4]);
+
+  const res = purgeChatUnselectedSwipes(chat);
+  assert.equal(res.floorCount, 2);
+  assert.equal(res.deletedCount, 4);
+  assert.deepEqual(res.affectedMesIds, [2, 4]);
+  assert.ok(res.reclaimBytes > 0);
+
+  // Floor #0 alternate greetings and user messages are 100% untouched
+  assert.deepEqual(greetingMsg.swipes, ['Greeting 1', 'Greeting 2', 'Greeting 3']);
+  assert.equal(greetingMsg.swipe_id, 1);
+  assert.deepEqual(userMsg.swipes, ['Player input', 'Alt input']);
+
+  // Floor #2 keeps starred, active (with updated swipe_id = 1!), and noted swipes intact
+  assert.deepEqual(aiFloor2.swipes, ['Starred favorite roll', 'Active canonical roll', 'Noted roll']);
+  assert.equal(aiFloor2.swipe_id, 1);
+  assert.equal(aiFloor2.mes, 'Active canonical roll');
+  assert.equal(getSwipeMeta(aiFloor2, 0).starred, true);
+  assert.equal(getSwipeMeta(aiFloor2, 2).note, '甜线备选');
+
+  // Floor #3 untouched
+  assert.deepEqual(aiFloor3AllProtected.swipes, ['Only active', 'Starred alt']);
+
+  // Hidden story floor #4 keeps its active swipe cleanly
+  assert.deepEqual(aiFloor4HiddenStory.swipes, ['Hidden story active']);
+  assert.equal(aiFloor4HiddenStory.swipe_id, 0);
+
+  // Idempotent re-scan after purge reports 0 purgeable swipes
+  const after = summarizeChatUnselectedSwipes(chat);
+  assert.equal(after.floorCount, 0);
+  assert.equal(after.purgeableCount, 0);
+  assert.equal(after.skippedStarredCount, 3);
 });
 
 
