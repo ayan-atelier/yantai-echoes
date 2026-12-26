@@ -1,5 +1,7 @@
 // Pure helper logic for 砚台 · 其他可能 (yantai-echoes)
 
+export const AUTO_RETRY_MAX_ATTEMPTS_CAP = 20;
+
 export const DEFAULT_SETTINGS = Object.freeze({
   enabled: true,
   enableHistoricalSwipes: true,
@@ -40,7 +42,7 @@ export function normalizeSettings(raw = {}) {
     autoRetryMinChars: clampInt(src.autoRetryMinChars, 0, 500, DEFAULT_SETTINGS.autoRetryMinChars),
     autoRetryOnTruncated: pickBool(src.autoRetryOnTruncated, DEFAULT_SETTINGS.autoRetryOnTruncated),
     autoRetryMustContain: String(src.autoRetryMustContain ?? DEFAULT_SETTINGS.autoRetryMustContain).trim().slice(0, 240),
-    autoRetryMaxAttempts: clampInt(src.autoRetryMaxAttempts, 1, 5, DEFAULT_SETTINGS.autoRetryMaxAttempts),
+    autoRetryMaxAttempts: clampInt(src.autoRetryMaxAttempts, 1, AUTO_RETRY_MAX_ATTEMPTS_CAP, DEFAULT_SETTINGS.autoRetryMaxAttempts),
     autoRetryHideFailed: pickBool(src.autoRetryHideFailed, DEFAULT_SETTINGS.autoRetryHideFailed),
     autoRetryDelayMs: clampInt(src.autoRetryDelayMs, 300, 5000, DEFAULT_SETTINGS.autoRetryDelayMs),
     favoritesViewMode: src.favoritesViewMode === 'flat' ? 'flat' : 'grouped',

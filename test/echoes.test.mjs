@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
+  AUTO_RETRY_MAX_ATTEMPTS_CAP,
   DEFAULT_SETTINGS,
   collectChatFavorites,
   countCoreChatMessagesBefore,
@@ -935,6 +936,22 @@ test('v1.3.5 getMessagePurgeableUnselectedSwipes & purgeChatUnselectedSwipes kee
   assert.equal(after.floorCount, 0);
   assert.equal(after.purgeableCount, 0);
   assert.equal(after.skippedStarredCount, 3);
+});
+
+test('v1.3.6 autoRetryMaxAttempts raises cap to 20 with custom input wiring', () => {
+  assert.equal(AUTO_RETRY_MAX_ATTEMPTS_CAP, 20);
+  assert.equal(normalizeSettings({ autoRetryMaxAttempts: 1 }).autoRetryMaxAttempts, 1);
+  assert.equal(normalizeSettings({ autoRetryMaxAttempts: 10 }).autoRetryMaxAttempts, 10);
+  assert.equal(normalizeSettings({ autoRetryMaxAttempts: 15 }).autoRetryMaxAttempts, 15);
+  assert.equal(normalizeSettings({ autoRetryMaxAttempts: 20 }).autoRetryMaxAttempts, 20);
+  assert.equal(normalizeSettings({ autoRetryMaxAttempts: 99 }).autoRetryMaxAttempts, 20);
+  assert.equal(normalizeSettings({ autoRetryMaxAttempts: 0 }).autoRetryMaxAttempts, 1);
+  assert.equal(normalizeSettings({ autoRetryMaxAttempts: -3 }).autoRetryMaxAttempts, 1);
+  assert.equal(normalizeSettings({ autoRetryMaxAttempts: 'not-a-num' }).autoRetryMaxAttempts, DEFAULT_SETTINGS.autoRetryMaxAttempts);
+
+  const indexSrc = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+  assert.ok(indexSrc.includes('const ATTEMPTS_PRESETS = [1, 2, 3, 5, 10];'), 'settings modal should expose 1/2/3/5/10 preset pills');
+  assert.ok(indexSrc.includes('data-yte-number="autoRetryMaxAttempts"'), 'settings modal should render custom attempts numeric input');
 });
 
 

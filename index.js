@@ -1,4 +1,5 @@
 import {
+  AUTO_RETRY_MAX_ATTEMPTS_CAP,
   DEFAULT_SETTINGS,
   collectChatFavorites,
   countCoreChatMessagesBefore,
@@ -30,15 +31,15 @@ import {
   summarizeChatHiddenSwipes,
   summarizeChatUnselectedSwipes,
   summarizeMessageEchoes,
-} from './core.js?v=1.3.5';
+} from './core.js?v=1.3.6';
 import {
   getActiveLang,
   syncActiveLang,
   t,
-} from './i18n.js?v=1.3.5';
+} from './i18n.js?v=1.3.6';
 
 const EXTENSION_KEY = 'yantai_echoes';
-const ECHOES_VERSION = '1.3.5';
+const ECHOES_VERSION = '1.3.6';
 const CONTROL_KEY = Symbol.for('yantai.control.registry.v1');
 const MODAL_ID = 'yte-overview-modal';
 const FAVORITES_MODAL_ID = 'yte-favorites-modal';
@@ -3114,6 +3115,23 @@ function renderSettingsModal() {
       const markerInput = event.target.closest('input[data-yte-text="autoRetryMustContain"]');
       if (markerInput) {
         updateSettings({ autoRetryMustContain: markerInput.value });
+        return;
+      }
+      const attemptsInput = event.target.closest('input[data-yte-number="autoRetryMaxAttempts"]');
+      if (attemptsInput) {
+        const rawText = String(attemptsInput.value ?? '').trim();
+        const parsed = rawText === '' ? NaN : Number(rawText);
+        updateSettings({
+          autoRetryMaxAttempts: Number.isFinite(parsed) ? parsed : getSettings().autoRetryMaxAttempts,
+        });
+      }
+    });
+    modal.addEventListener('keydown', event => {
+      if (event.key !== 'Enter') return;
+      const attemptsInput = event.target.closest('input[data-yte-number="autoRetryMaxAttempts"]');
+      if (attemptsInput) {
+        event.preventDefault();
+        attemptsInput.blur();
       }
     });
     modal.addEventListener('close', () => {
@@ -3132,9 +3150,15 @@ function renderSettingsModal() {
     .map(([val, label]) => `<button type="button" class="yte-pill-opt ${settings.language === val ? 'is-active' : ''}" data-settings-action="pick-language" data-val="${val}">${esc(label)}</button>`)
     .join('');
 
-  const attemptsHtml = [1, 2, 3, 5]
+  const ATTEMPTS_PRESETS = [1, 2, 3, 5, 10];
+  const isCustomAttempts = !ATTEMPTS_PRESETS.includes(settings.autoRetryMaxAttempts);
+  const attemptsHtml = ATTEMPTS_PRESETS
     .map(n => `<button type="button" class="yte-pill-opt ${settings.autoRetryMaxAttempts === n ? 'is-active' : ''}" data-settings-action="pick-attempts" data-val="${n}">${esc(t('settings.attemptsOption', { n }))}</button>`)
-    .join('');
+    .join('')
+    + `<label class="yte-attempts-custom ${isCustomAttempts ? 'is-active' : ''}">`
+    + `<span>${esc(t('settings.attemptsCustomLabel'))}</span>`
+    + `<input type="number" class="yte-attempts-input" data-yte-number="autoRetryMaxAttempts" min="1" max="${AUTO_RETRY_MAX_ATTEMPTS_CAP}" step="1" inputmode="numeric" value="${settings.autoRetryMaxAttempts}" aria-label="${esc(t('settings.attemptsCustomAria', { max: AUTO_RETRY_MAX_ATTEMPTS_CAP }))}">`
+    + `</label>`;
   const minCharsHtml = [
     [0, t('settings.minCharsEmptyOnly')],
     [12, t('settings.minCharsOption', { n: 12 })],

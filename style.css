@@ -1202,6 +1202,7 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
 #yte-settings-modal .yte-pill-group {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
 }
 
@@ -1222,6 +1223,55 @@ body.swipeAllMessages #chat .mes:not(.last_mes):not([data-yte-historical="true"]
   border-color: var(--yte-accent);
   background: color-mix(in srgb, var(--yte-accent) 18%, transparent);
   font-weight: 600;
+}
+
+#yte-settings-modal .yte-attempts-custom {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 4px 0 10px;
+  border: 1px solid var(--yte-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--yte-muted);
+  font-size: 12px;
+  box-sizing: border-box;
+}
+
+#yte-settings-modal .yte-attempts-custom.is-active {
+  color: var(--yte-text);
+  border-color: var(--yte-accent);
+  background: color-mix(in srgb, var(--yte-accent) 18%, transparent);
+  font-weight: 600;
+}
+
+#yte-settings-modal .yte-attempts-custom:focus-within {
+  border-color: var(--yte-accent);
+  color: var(--yte-text);
+}
+
+#yte-settings-modal .yte-attempts-input {
+  width: 46px !important;
+  height: 20px !important;
+  min-height: 20px !important;
+  margin: 0 !important;
+  padding: 0 4px !important;
+  border: 1px solid color-mix(in srgb, var(--yte-border) 85%, transparent) !important;
+  border-radius: 999px !important;
+  background: color-mix(in srgb, var(--yte-bg) 82%, transparent) !important;
+  color: var(--yte-text) !important;
+  font-size: 12px !important;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  box-sizing: border-box;
+  -moz-appearance: textfield;
+}
+
+#yte-settings-modal .yte-attempts-input::-webkit-inner-spin-button,
+#yte-settings-modal .yte-attempts-input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
 }
 
 #yte-settings-modal .yte-setting-text-input {
