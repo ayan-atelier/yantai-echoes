@@ -954,5 +954,25 @@ test('v1.3.6 autoRetryMaxAttempts raises cap to 20 with custom input wiring', ()
   assert.ok(indexSrc.includes('data-yte-number="autoRetryMaxAttempts"'), 'settings modal should render custom attempts numeric input');
 });
 
+test('v1.3.7 historical in-place preview avoids CHARACTER_MESSAGE_RENDERED overwrite & self-heals DOM', () => {
+  const indexSrc = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+  assert.ok(
+    indexSrc.includes("const TH_REQUEST_RENDER_MESSAGE_EVENT = 'TH_REQUEST_RENDER_MESSAGE';"),
+    'should use JS-Slash-Runner DOM-only render event for non-TT previews',
+  );
+  assert.ok(
+    indexSrc.includes('isTauriTavernManagedChatSurface()'),
+    'should detect TauriTavern managed ChatSurface ownership before emitting preview render events',
+  );
+  assert.ok(
+    indexSrc.includes('notifyMessageDomUpdated(mesId, { previewOnly: true });'),
+    'in-place historical preview must pass previewOnly: true and never emit CHARACTER_MESSAGE_RENDERED',
+  );
+  assert.ok(
+    indexSrc.includes("mesEl.getAttribute('data-yte-preview-swipe') !== String(activeSwipeId)"),
+    'decorateMessageElement must self-heal preview DOM if external rerender overwrote .mes_text back to canonical',
+  );
+});
+
 
 

@@ -31,15 +31,15 @@ import {
   summarizeChatHiddenSwipes,
   summarizeChatUnselectedSwipes,
   summarizeMessageEchoes,
-} from './core.js?v=1.3.6';
+} from './core.js?v=1.3.7';
 import {
   getActiveLang,
   syncActiveLang,
   t,
-} from './i18n.js?v=1.3.6';
+} from './i18n.js?v=1.3.7';
 
 const EXTENSION_KEY = 'yantai_echoes';
-const ECHOES_VERSION = '1.3.6';
+const ECHOES_VERSION = '1.3.7';
 const CONTROL_KEY = Symbol.for('yantai.control.registry.v1');
 const MODAL_ID = 'yte-overview-modal';
 const FAVORITES_MODAL_ID = 'yte-favorites-modal';
@@ -265,13 +265,34 @@ function formatSwipeTextToHtml(mesId, message, rawText, isReasoning = false) {
   return esc(rawText).replace(/\r?\n/g, '<br>');
 }
 
+const TH_REQUEST_RENDER_MESSAGE_EVENT = 'TH_REQUEST_RENDER_MESSAGE';
+
+function isTauriTavernManagedChatSurface() {
+  try {
+    const query = globalThis.__TAURITAVERN__?.api?.chatSurface?.isManagedOwnershipRequired;
+    return typeof query === 'function' && query() === true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Notify SillyTavern and third-party frontend renderers (such as JS-Slash-Runner / 酒馆助手)
- * that `.mes_text` on `mesId` has been updated, so regex/frontend `<iframe>` blocks and
- * code-block folding run immediately without needing a page refresh.
+ * that `.mes_text` on `mesId` has been updated.
+ *
+ * CRITICAL:
+ * - During non-destructive historical preview (`previewOnly: true`), `chat[mesId].mes` is
+ *   deliberately left on the canonical (last) swipe. Emitting `CHARACTER_MESSAGE_RENDERED`
+ *   causes JS-Slash-Runner on TauriTavern Managed ChatSurface to run `redisplayChat()` and
+ *   causes `translate` / third-party listeners reading `chat[mesId].mes` to immediately
+ *   overwrite `.mes_text` back to the last roll!
+ * - In `previewOnly` mode we NEVER emit `CHARACTER_MESSAGE_RENDERED`; on non-TT surfaces we
+ *   emit JS-Slash-Runner's DOM-only `TH_REQUEST_RENDER_MESSAGE` event so frontend iframes
+ *   and macros re-render purely from the live `.mes_text` DOM without touching canonical data.
  * @param {number} mesId
+ * @param {{ previewOnly?: boolean }} [options]
  */
-function notifyMessageDomUpdated(mesId) {
+function notifyMessageDomUpdated(mesId, { previewOnly = false } = {}) {
   const ctx = getCtx();
   const mesEl = document.querySelector(`#chat .mes[mesid="${mesId}"]`);
   if (!ctx || !mesEl) return;
@@ -285,13 +306,29 @@ function notifyMessageDomUpdated(mesId) {
   }
 
   const eventSource = ctx.eventSource;
+  if (!eventSource || typeof eventSource.emit !== 'function') return;
+
+  if (previewOnly) {
+    if (isTauriTavernManagedChatSurface()) return;
+    isInternalRenderEmit = true;
+    try {
+      void Promise.resolve(eventSource.emit(TH_REQUEST_RENDER_MESSAGE_EVENT, Number(mesId))).finally(() => {
+        isInternalRenderEmit = false;
+      });
+    } catch (err) {
+      isInternalRenderEmit = false;
+      console.warn('[Echoes] Preview render event emit warning:', err);
+    }
+    return;
+  }
+
   const eventTypes = ctx.eventTypes || ctx.event_types;
   const message = ctx.chat?.[mesId];
   const renderEvent = message?.is_user
     ? eventTypes?.USER_MESSAGE_RENDERED
     : eventTypes?.CHARACTER_MESSAGE_RENDERED;
 
-  if (eventSource && typeof eventSource.emit === 'function' && renderEvent) {
+  if (renderEvent) {
     isInternalRenderEmit = true;
     try {
       void Promise.resolve(eventSource.emit(renderEvent, Number(mesId), EXTENSION_KEY)).finally(() => {
@@ -318,6 +355,16 @@ function ensureFloorState(mesId, message) {
       originalReasoningOpen: false,
     };
     previewMap.set(mesId, state);
+    return state;
+  }
+  const maxIdx = Math.max(0, summary.total - 1);
+  if (!Number.isInteger(state.previewSwipeId) || state.previewSwipeId < 0 || state.previewSwipeId > maxIdx) {
+    state.previewSwipeId = summary.canonicalSwipeId;
+  } else if (!state.expanded && state.originalHtml === null) {
+    const mesEl = document.querySelector(`#chat .mes[mesid="${mesId}"]`);
+    if (!mesEl?.hasAttribute('data-yte-previewing')) {
+      state.previewSwipeId = summary.canonicalSwipeId;
+    }
   }
   return state;
 }
@@ -362,8 +409,10 @@ function restoreMessageToCanonicalDom(mesId, { keepExpanded = false } = {}) {
     }
 
     mesEl.removeAttribute('data-yte-previewing');
+    mesEl.removeAttribute('data-yte-preview-swipe');
   } else if (mesEl) {
     mesEl.removeAttribute('data-yte-previewing');
+    mesEl.removeAttribute('data-yte-preview-swipe');
   }
 
   if (!keepExpanded) {
@@ -378,7 +427,7 @@ function restoreMessageToCanonicalDom(mesId, { keepExpanded = false } = {}) {
   }
 
   if (wasPreviewing) {
-    notifyMessageDomUpdated(mesId);
+    notifyMessageDomUpdated(mesId, { previewOnly: true });
   }
 }
 
@@ -392,6 +441,43 @@ function restoreAllPreviews(exceptMesId = -1) {
     restoreMessageToCanonicalDom(mesId, { keepExpanded: false });
     decorateMessageElement(mesId);
   }
+}
+
+/**
+ * Write the target preview swipe HTML & reasoning directly onto `mesEl` without mutating `chat[mesId]`.
+ * Shared by `applyInPlacePreview` and `decorateMessageElement`'s DOM self-heal guard.
+ */
+function renderPreviewDomOnFloor(mesId, message, mesEl, state, targetSwipeId, summary) {
+  const textEl = mesEl.querySelector('.mes_text');
+  const detailsEl = mesEl.querySelector('details.mes_reasoning_details');
+  const reasoningEl = mesEl.querySelector('.mes_reasoning');
+
+  // Snapshot canonical DOM before leaving canonical swipe for the first time
+  if (state.originalHtml === null && textEl) {
+    state.originalHtml = textEl.innerHTML;
+    if (detailsEl && reasoningEl) {
+      state.originalReasoningHtml = reasoningEl.innerHTML;
+      state.originalReasoningHasContent = detailsEl.getAttribute('data-has-content');
+      state.originalReasoningOpen = Boolean(detailsEl.open);
+    }
+  }
+
+  const targetItem = summary.items[targetSwipeId];
+  if (textEl && targetItem) {
+    textEl.innerHTML = formatSwipeTextToHtml(mesId, message, targetItem.text, false);
+  }
+  if (detailsEl && reasoningEl && targetItem) {
+    if (targetItem.reasoning) {
+      reasoningEl.innerHTML = formatSwipeTextToHtml(mesId, message, targetItem.reasoning, true);
+      detailsEl.setAttribute('data-has-content', 'true');
+    } else {
+      reasoningEl.innerHTML = '';
+      detailsEl.removeAttribute('data-has-content');
+      detailsEl.open = false;
+    }
+  }
+  mesEl.setAttribute('data-yte-previewing', 'true');
+  mesEl.setAttribute('data-yte-preview-swipe', String(targetSwipeId));
 }
 
 /**
@@ -422,39 +508,10 @@ function applyInPlacePreview(mesId, targetSwipeId, { expandBar = true } = {}) {
     return;
   }
 
-  const textEl = mesEl.querySelector('.mes_text');
-  const detailsEl = mesEl.querySelector('details.mes_reasoning_details');
-  const reasoningEl = mesEl.querySelector('.mes_reasoning');
-
-  // Snapshot canonical DOM before leaving canonical swipe for the first time
-  if (state.originalHtml === null && textEl) {
-    state.originalHtml = textEl.innerHTML;
-    if (detailsEl && reasoningEl) {
-      state.originalReasoningHtml = reasoningEl.innerHTML;
-      state.originalReasoningHasContent = detailsEl.getAttribute('data-has-content');
-      state.originalReasoningOpen = Boolean(detailsEl.open);
-    }
-  }
-
   state.previewSwipeId = clampedSwipeId;
-
-  const targetItem = summary.items[clampedSwipeId];
-  if (textEl && targetItem) {
-    textEl.innerHTML = formatSwipeTextToHtml(mesId, message, targetItem.text, false);
-  }
-  if (detailsEl && reasoningEl && targetItem) {
-    if (targetItem.reasoning) {
-      reasoningEl.innerHTML = formatSwipeTextToHtml(mesId, message, targetItem.reasoning, true);
-      detailsEl.setAttribute('data-has-content', 'true');
-    } else {
-      reasoningEl.innerHTML = '';
-      detailsEl.removeAttribute('data-has-content');
-      detailsEl.open = false;
-    }
-  }
-  mesEl.setAttribute('data-yte-previewing', 'true');
+  renderPreviewDomOnFloor(mesId, message, mesEl, state, clampedSwipeId, summary);
   decorateMessageElement(mesId);
-  notifyMessageDomUpdated(mesId);
+  notifyMessageDomUpdated(mesId, { previewOnly: true });
 }
 
 /**
@@ -483,6 +540,7 @@ function decorateMessageElement(mesId) {
     mesEl.removeAttribute('data-yte-multi');
     mesEl.removeAttribute('data-yte-can-left');
     mesEl.removeAttribute('data-yte-previewing');
+    mesEl.removeAttribute('data-yte-preview-swipe');
     mesEl.removeAttribute('data-yte-hidden-floor');
     mesEl.removeAttribute('data-yte-hidden-latest');
     return;
@@ -495,6 +553,7 @@ function decorateMessageElement(mesId) {
     mesEl.removeAttribute('data-yte-multi');
     mesEl.removeAttribute('data-yte-can-left');
     mesEl.removeAttribute('data-yte-previewing');
+    mesEl.removeAttribute('data-yte-preview-swipe');
     mesEl.removeAttribute('data-yte-hidden-floor');
     mesEl.removeAttribute('data-yte-hidden-latest');
     return;
@@ -510,8 +569,22 @@ function decorateMessageElement(mesId) {
   const summary = summarizeMessageEchoes(message);
   const isLatestMessage = mesId === chat.length - 1;
   const state = previewMap.get(mesId);
+  const maxSwipeIdx = Math.max(0, summary.total - 1);
+  if (state && (!Number.isInteger(state.previewSwipeId) || state.previewSwipeId < 0 || state.previewSwipeId > maxSwipeIdx)) {
+    state.previewSwipeId = summary.canonicalSwipeId;
+  }
   const activeSwipeId = (!isLatestMessage && state) ? state.previewSwipeId : summary.canonicalSwipeId;
   const isPreviewingOther = !isLatestMessage && activeSwipeId !== summary.canonicalSwipeId;
+  if (
+    isPreviewingOther &&
+    state &&
+    (mesEl.getAttribute('data-yte-previewing') !== 'true' ||
+      mesEl.getAttribute('data-yte-preview-swipe') !== String(activeSwipeId))
+  ) {
+    // 自愈护栏：若虚拟滚动或外部重绘在预览期间重建了本楼 DOM（冲回最后一条主线正文），立即补回当前预览分支内容
+    renderPreviewDomOnFloor(mesId, message, mesEl, state, activeSwipeId, summary);
+    notifyMessageDomUpdated(mesId, { previewOnly: true });
+  }
   const activeMeta = getSwipeMeta(message, activeSwipeId);
   const isRollingThisFloor = rollingMesId === mesId;
 
@@ -1545,6 +1618,7 @@ async function setCanonicalSwipeOnMessage(mesId, targetSwipeId, { keepExpanded =
 
   const mesEl = document.querySelector(`#chat .mes[mesid="${mesId}"]`);
   mesEl?.removeAttribute('data-yte-previewing');
+  mesEl?.removeAttribute('data-yte-preview-swipe');
   if (!keepExpanded) {
     previewMap.delete(mesId);
   }

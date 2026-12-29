@@ -804,6 +804,103 @@ async function runHistoricalRerollSafetyScenario(cdp, baseUrl) {
     'multi-entry tool expansion: preserves Greeting, all 3 expanded tool entries, AND User turn 1 before target',
   );
 
+  // 2c. Historical floor `<` preview must NOT emit CHARACTER_MESSAGE_RENDERED (which makes TT JS-Slash-Runner / translate overwrite .mes_text back to last roll!)
+  const previewGuardRes = await cdp.evalJson(`(async () => {
+    const ctx = window.SillyTavern.getContext();
+    const mes2 = ctx.chat[2];
+    // Reset mes #2 to 3 distinct swipes with canonical at #3 (last roll)
+    mes2.swipes = ['Pre-roll original text #1', 'Second roll text #2', 'Last canonical roll #3'];
+    mes2.swipe_id = 2;
+    mes2.mes = mes2.swipes[2];
+    mes2.swipe_info = [{}, {}, {}];
+    const mes2El = document.querySelector('#chat .mes[mesid="2"]');
+    mes2El.removeAttribute('data-yte-previewing');
+    mes2El.removeAttribute('data-yte-preview-swipe');
+    mes2El.querySelector('.mes_text').textContent = mes2.mes;
+    // Collapse any open dock first so preview state starts clean at canonical #3
+    mes2El.querySelector('[data-action="collapse-bar"]')?.click();
+    await new Promise(r => setTimeout(r, 40));
+
+    let charRenderEmits = 0;
+    let thRenderEmits = 0;
+    const onHostileCharRender = id => {
+      charRenderEmits += 1;
+      // Simulate TT JS-Slash-Runner redisplayChat / translate overwriting .mes_text with canonical chat[id].mes!
+      const el = document.querySelector('#chat .mes[mesid="' + id + '"]');
+      if (el && ctx.chat[id]) {
+        el.removeAttribute('data-yte-previewing');
+        el.removeAttribute('data-yte-preview-swipe');
+        el.querySelector('.mes_text').textContent = ctx.chat[id].mes;
+      }
+    };
+    const onThRender = () => {
+      thRenderEmits += 1;
+    };
+    ctx.eventSource.on(ctx.eventTypes.CHARACTER_MESSAGE_RENDERED, onHostileCharRender);
+    ctx.eventSource.on('TH_REQUEST_RENDER_MESSAGE', onThRender);
+
+    // A) Non-TT surface: click < twice (#3 -> #2 -> #1)
+    mes2El.querySelector('.swipe_left').click();
+    await new Promise(r => setTimeout(r, 40));
+    const textAfter1Left = mes2El.querySelector('.mes_text').textContent;
+    const counterAfter1Left = mes2El.querySelector('.swipes-counter').textContent;
+
+    mes2El.querySelector('.swipe_left').click();
+    await new Promise(r => setTimeout(r, 40));
+    const textAfter2Left = mes2El.querySelector('.mes_text').textContent;
+    const counterAfter2Left = mes2El.querySelector('.swipes-counter').textContent;
+    const thAfterNonTT = thRenderEmits;
+    const charAfterNonTT = charRenderEmits;
+
+    // B) Simulate external virtual-scroll / redisplayChat clobbering DOM back to canonical #3, then firing CHARACTER_MESSAGE_RENDERED -> Echoes must self-heal back to #1!
+    mes2El.removeAttribute('data-yte-previewing');
+    mes2El.removeAttribute('data-yte-preview-swipe');
+    mes2El.querySelector('.mes_text').textContent = mes2.mes;
+    ctx.eventSource.emit(ctx.eventTypes.CHARACTER_MESSAGE_RENDERED, 2);
+    await new Promise(r => setTimeout(r, 50));
+    const textAfterSelfHeal = mes2El.querySelector('.mes_text').textContent;
+
+    // C) Simulated TauriTavern Managed ChatSurface: neither CHARACTER_MESSAGE_RENDERED nor TH_REQUEST_RENDER_MESSAGE should fire on preview
+    window.__TAURITAVERN__ = { api: { chatSurface: { isManagedOwnershipRequired: () => true } } };
+    const charBeforeTT = charRenderEmits;
+    const thBeforeTT = thRenderEmits;
+    mes2El.querySelector('.swipe_right').click();
+    await new Promise(r => setTimeout(r, 40));
+    const textOnTT = mes2El.querySelector('.mes_text').textContent;
+    const charDeltaTT = charRenderEmits - charBeforeTT;
+    const thDeltaTT = thRenderEmits - thBeforeTT;
+
+    delete window.__TAURITAVERN__;
+    ctx.eventSource.removeListener?.(ctx.eventTypes.CHARACTER_MESSAGE_RENDERED, onHostileCharRender);
+    ctx.eventSource.removeListener?.('TH_REQUEST_RENDER_MESSAGE', onThRender);
+    return {
+      textAfter1Left,
+      counterAfter1Left,
+      textAfter2Left,
+      counterAfter2Left,
+      thAfterNonTT,
+      charAfterNonTT,
+      textAfterSelfHeal,
+      textOnTT,
+      charDeltaTT,
+      thDeltaTT,
+      canonicalMesUntouched: mes2.mes,
+      errors: window.__yteErrors,
+    };
+  })()`);
+  assert.deepEqual(previewGuardRes.errors, [], 'historical preview guard: zero errors');
+  assert.equal(previewGuardRes.charAfterNonTT, 0, 'historical preview must NEVER emit CHARACTER_MESSAGE_RENDERED');
+  assert.ok(previewGuardRes.thAfterNonTT >= 2, 'non-TT historical preview emits lightweight TH_REQUEST_RENDER_MESSAGE');
+  assert.equal(previewGuardRes.textAfter1Left, 'Second roll text #2', 'clicking < once on #3 shows #2 (NOT last roll #3)');
+  assert.equal(previewGuardRes.counterAfter1Left, '2/3*');
+  assert.equal(previewGuardRes.textAfter2Left, 'Pre-roll original text #1', 'clicking < twice on #3 shows #1 pre-roll original');
+  assert.equal(previewGuardRes.counterAfter2Left, '1/3*');
+  assert.equal(previewGuardRes.textAfterSelfHeal, 'Pre-roll original text #1', 'external DOM rebuild self-heals back to active preview #1');
+  assert.equal(previewGuardRes.textOnTT, 'Second roll text #2', 'TT managed ChatSurface preview flips cleanly to #2');
+  assert.equal(previewGuardRes.charDeltaTT, 0, 'TT managed ChatSurface preview never emits CHARACTER_MESSAGE_RENDERED');
+  assert.equal(previewGuardRes.thDeltaTT, 0, 'TT managed ChatSurface preview never emits TH_REQUEST_RENDER_MESSAGE');
+  assert.equal(previewGuardRes.canonicalMesUntouched, 'Last canonical roll #3', 'canonical chat[2].mes stays 100% untouched');
+
   // 3. Mid-flight chat switch discards the result without mutating either chat or calling saveChat
   const switchRes = await cdp.evalJson(`(async () => {
     const ctx = window.SillyTavern.getContext();
